@@ -57,7 +57,9 @@ The client connects directly by default. To use an existing SOCKS5 proxy for Vor
 - **Backups:** A permanent installation schedules daily local database and attachment backups with `vorkiri-backup.timer`. Check that new backups appear. Keep protected off-server copies and preserve certificates and personal keys separately. Verifying a backup is not a restore test.
 - **Interrupted installation:** Do not immediately retry. Check `stages.log` and the `committed` marker in `/opt/vorkiri` via the provider console. Never remove the marker to force a reinstall. Ubuntu packages can remain after a failure.
 
-The documented temporary VPS test covered Lite with Docker already installed and root SSH key access. It exercised both accounts, local backups and rollback. In a separate clean Ubuntu 24.04 VM, the setup protocol installed Docker and Compose, deployed Standard and verified both roles over mTLS before and after reboot. An accelerated timer created a second backup. A separate PostgreSQL restore matched ten tables and a test attachment. This does not verify Internet access, password login, a full daily cycle, readable client history or a two-PC call. See the [acceptance checklist](tests/lab/server-setup/README.md).
+The documented temporary VPS test covered Lite with Docker already installed and root SSH key access. It exercised both accounts, local backups and rollback. In a separate clean Ubuntu 24.04 VM, the setup protocol installed Docker and Compose, deployed Standard and verified both roles over mTLS before and after reboot. An accelerated timer created a second backup. A separate PostgreSQL restore matched ten tables and a test attachment.
+
+In a second drill, both accounts signed in to an isolated API on restored data. Using retained device keys, the test client decrypted a history message, a 16 KiB attachment and a new reply. Server certificates were kept separately. A database backup cannot replace lost device keys. This does not verify Internet access, SSH password login, a full daily cycle or a two-PC call. See the [acceptance checklist](tests/lab/server-setup/README.md).
 
 ## Source and development
 

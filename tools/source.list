@@ -44,6 +44,7 @@ source apps/desktop/src/network_disk.rs
 source apps/desktop/src/notify.rs
 source apps/desktop/src/preview.rs
 source apps/desktop/src/provision.rs
+source apps/desktop/src/recovery_client.rs
 source apps/desktop/src/session.rs
 source apps/desktop/src/settings.rs
 source apps/desktop/src/stage1_lab.rs
@@ -394,8 +395,11 @@ source rustfmt.toml
 source tests/lab/ice18c/ice18c.patch
 source tests/lab/ice18e/remove-track.patch
 source tests/lab/server-setup/README.md
+source tests/lab/server-setup/check_history.py
+source tests/lab/server-setup/restore_api.py
 source tests/lab/server-setup/restore_check.py
 source tests/lab/server-setup/test_cleanup.py
+source tests/lab/server-setup/test_restore_api.py
 source tools/check_source.py
 source tools/import_server.py
 source tools/lite/README.md

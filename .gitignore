@@ -67,8 +67,11 @@
 !/docs/*.md
 !/tests/lab/**/*.patch
 !/tests/lab/server-setup/README.md
+!/tests/lab/server-setup/check_history.py
+!/tests/lab/server-setup/restore_api.py
 !/tests/lab/server-setup/restore_check.py
 !/tests/lab/server-setup/test_cleanup.py
+!/tests/lab/server-setup/test_restore_api.py
 # Never unignore these via the extension rules above.
 **/target/
 **/node_modules/

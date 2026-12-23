@@ -23,6 +23,8 @@ mod network_disk;
 mod notify;
 mod preview;
 mod provision;
+#[cfg(test)]
+mod recovery_client;
 mod session;
 mod settings;
 mod store;

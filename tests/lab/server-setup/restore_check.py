@@ -81,7 +81,10 @@ def cleanup(backup, key, container, dest, volumes):
     require(not failed)
 
 
-def drill(backup):
+def drill(backup, *, probe=None, network='none'):
+    # The optional lab API supplies its own private, checked network ID.
+    require((probe is None and network == 'none') or
+            (callable(probe) and re.fullmatch('[a-f0-9]{64}', network)))
     install = backup.identity()
     require((ROOT / 'committed').read_text().strip() == install)
     pg, files = backup.source(install)
@@ -127,14 +130,14 @@ def drill(backup):
         # No port or shared network; no source mount, role password or working server settings.
         require(not docker('ps', '-aq', '--no-trunc', '--filter', 'label=' + label))
         container = 'vk-check-' + key + '-pg'
-        resp = docker('run', '-d', '--pull', 'never', '--network', 'none', '--label', label,
+        resp = docker('run', '-d', '--pull', 'never', '--network', network, '--label', label,
                       '--name', container,
                       '--memory', '320m', '--memory-swap', '320m', '--pids-limit', '96',
                       '--security-opt', 'no-new-privileges', '-v', db + ':/var/lib/postgresql',
                       '-e', 'POSTGRES_DB=maintenance',
                       '--entrypoint', 'sh', image, '-ec',
                       'export POSTGRES_PASSWORD=$(head -c 36 /dev/urandom | base64); '
-                      'exec docker-entrypoint.sh postgres -c listen_addresses=').decode()
+                      'exec docker-entrypoint.sh postgres -c listen_addresses=' + ('127.0.0.1' if probe else '')).decode()
         require(re.fullmatch('[a-f0-9]{64}', resp))
         dest = resp
         for _ in range(60):
@@ -153,6 +156,9 @@ def drill(backup):
             docker('exec', '-i', dest, 'pg_restore', '--single-transaction', '--exit-on-error',
                    '--no-owner', '--no-privileges', '-U', 'vkapp', '-d', 'vkdb', stream=dump)
         require(before == fingerprint(dest) == fingerprint(pg))
+        if probe:
+            probe(dest, blobs, path)
+            require(before == fingerprint(pg))
         require(backup.source(install) == (pg, files))
         return len(before), before['messages'][0], before['files'][0], copied
     finally:
