@@ -28,6 +28,9 @@
 !/packaging/server-setup/test_backup.py
 !/packaging/server-setup/test_bootstrap.py
 !/packaging/server-setup/test_deploy.py
+!/packaging/server-setup/update.py
+!/packaging/server-setup/test_update.py
+!/packaging/server-setup/vorkiri-recover.service
 !/tools/lite/receipt.py
 !/tools/lite/recovery.sh
 !/tools/lite/snapshot.py

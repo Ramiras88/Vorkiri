@@ -1,0 +1,19 @@
+[Unit]
+Description=Recover an interrupted Vorkiri API update
+After=docker.service
+Requires=docker.service
+ConditionPathExists=/opt/vorkiri/update.pending
+StartLimitIntervalSec=600
+StartLimitBurst=4
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/vorkiri
+ExecStart=/usr/bin/python3 -IB /opt/vorkiri/update.py --recover
+UMask=0077
+TimeoutStartSec=15min
+Restart=on-failure
+RestartSec=15s
+
+[Install]
+WantedBy=multi-user.target

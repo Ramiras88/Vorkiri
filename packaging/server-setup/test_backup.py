@@ -15,6 +15,7 @@ b = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(b)
 
 INSTALL = 'ab' * 16
+GENERATION = '0123456789abcdef' * 2
 CID = 'c' * 64
 KEY = 'abcdefff' + 'a' * 24
 COPY = (b'-- PostgreSQL database dump\nSET statement_timeout = 0;\n'
@@ -46,13 +47,26 @@ class Sandbox(unittest.TestCase):
         self.idfile = self.root / 'install.id'
         self.idfile.write_bytes(INSTALL.encode() + b'\n')
         self.idfile.chmod(0o600)
+        self.env = self.root / '.env'
         self.objects = {}
+        self.select_volumes()
+        self.enterContext(mock.patch.multiple(b, ROOT=self.root, VOLUMES=self.volumes))
+        self.inspect = self.enterContext(mock.patch.object(b, 'inspect',
+            side_effect=lambda kind, name: self.objects[name]))
+
+    def select_volumes(self, generation=None):
+        suffix = '_' + generation if generation else ''
+        self.env.write_text(f'VK_DB_VOLUME="vorkiri_db{suffix}"\nVK_FILES_VOLUME="vorkiri_files{suffix}"\n'
+                            'VK_NAME="Тест"\n', encoding='utf8')
+        self.env.chmod(0o600)
         for short, svc, dest in [('db', 'pg', '/var/lib/postgresql'), ('files', 'api', '/data/files')]:
-            name = 'vorkiri_' + short
+            name = 'vorkiri_' + short + suffix
             data = self.volumes / name / '_data'
             data.mkdir(parents=True)
             self.objects[name] = dict(Name=name, Driver='local', Scope='local', Options=None,
                                       Mountpoint=str(data), Labels={'io.vorkiri.install': INSTALL})
+            if generation:
+                self.objects[name]['Labels']['io.vorkiri.generation'] = generation
             container = 'vorkiri-' + svc + '-1'
             self.objects[container] = dict(Name='/' + container, Id=CID if svc == 'pg' else 'd' * 64,
                 Running=True, Labels={'io.vorkiri.install': INSTALL, 'com.docker.compose.project': 'vorkiri',
@@ -62,14 +76,67 @@ class Sandbox(unittest.TestCase):
         self.blob = data / KEY[:2] / KEY
         self.blob.parent.mkdir()
         self.blob.write_bytes(b'data')
-        self.enterContext(mock.patch.multiple(b, ROOT=self.root, VOLUMES=self.volumes))
-        self.inspect = self.enterContext(mock.patch.object(b, 'inspect',
-            side_effect=lambda kind, name: self.objects[name]))
 
 
 class Ownership(Sandbox):
+    def test_select_rotated_pair_with_original_volumes_retained(self):
+        self.select_volumes(GENERATION)
+        self.assertEqual(b.source(INSTALL), (CID, self.src))
+        self.assertEqual(b.volume_names(INSTALL), ('vorkiri_db_' + GENERATION, 'vorkiri_files_' + GENERATION))
+
+    def test_require_private_env_before_inspect(self):
+        link = self.root / 'linked.env'
+        os.link(self.env, link)
+        with self.assertRaises(ValueError):
+            b.source(INSTALL)
+        self.env.unlink()
+        with self.assertRaises(FileNotFoundError):
+            b.source(INSTALL)
+        self.inspect.assert_not_called()
+
+    def test_reject_incomplete_or_ambiguous_volume_assignments(self):
+        db = 'VK_DB_VOLUME="vorkiri_db"\n'
+        files = 'VK_FILES_VOLUME="vorkiri_files"\n'
+        valid = db + files
+        for text in ('', db, files, db + valid, valid + files, valid.replace('"', "'"),
+                     valid.replace('"', ''), valid + ' ' + db, valid + files.replace('=', ' = '),
+                     valid + 'export ' + db, valid + 'VK_FILES_VOLUME=elsewhere\n',
+                     valid + 'VK_DB_VOLUME\t= "vorkiri_db"\n', valid + 'VK_FILES_VOLUME="vorkiri_files" # extra\n'):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                self.env.write_text(text, encoding='utf8')
+                b.volume_names(INSTALL)
+
+    def test_reject_mixed_or_invalid_volume_names(self):
+        suffix = '_' + GENERATION
+        for left, right in [('', suffix), (suffix, ''), (suffix, '_' + 'f' * 32),
+                            (suffix.upper(), suffix.upper()), (suffix[:-1], suffix[:-1]),
+                            (suffix + '0', suffix + '0'), ('_other', '_other'), ('/path', '/path')]:
+            with self.subTest(left=left, right=right), self.assertRaises(ValueError):
+                self.env.write_text(f'VK_DB_VOLUME="vorkiri_db{left}"\nVK_FILES_VOLUME="vorkiri_files{right}"\n',
+                                    encoding='utf8')
+                b.volume_names(INSTALL)
+
+    def test_require_generation_and_install_on_both_rotated_volumes(self):
+        self.select_volumes(GENERATION)
+        for short in ('db', 'files'):
+            labels = self.objects['vorkiri_' + short + '_' + GENERATION]['Labels']
+            for key in ('io.vorkiri.generation', 'io.vorkiri.install'):
+                with self.subTest(short=short, key=key), mock.patch.dict(labels):
+                    del labels[key]
+                    with self.assertRaises(ValueError):
+                        b.source(INSTALL)
+                    labels[key] = 'f' * 32
+                    with self.assertRaises(ValueError):
+                        b.source(INSTALL)
+
+    def test_reject_missing_api_install_label(self):
+        del self.objects['vorkiri-api-1']['Labels']['io.vorkiri.install']
+        with self.assertRaises(ValueError):
+            b.source(INSTALL)
+
     def test_require_exact_install_and_mounts(self):
         self.assertEqual(b.identity(), INSTALL)
+        self.assertEqual(b.volume_names(INSTALL), ('vorkiri_db', 'vorkiri_files'))
         self.assertEqual(b.source(INSTALL), (CID, self.src))
         for name in ('vorkiri_db', 'vorkiri_files', 'vorkiri-pg-1'):
             with mock.patch.dict(self.objects[name]['Labels'], {'io.vorkiri.install': '0' * 32}):

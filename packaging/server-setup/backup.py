@@ -65,25 +65,48 @@ def inspect(kind, name):
     return {f.split('.')[-1]: v for f, v in zip(fields, json.loads(raw), strict=True)}
 
 
+def volume_names(install):
+    require(re.fullmatch('[a-f0-9]{32}', install))
+    path = ROOT / '.env'
+    require(private(path) <= 64 * 1024)
+    names = {}
+    for line in path.read_text(encoding='utf8').split('\n'):
+        # Count noncanonical assignments too, so a second spelling cannot override the selection.
+        if not re.match(r'\s*(?:export\s+)?VK_(DB|FILES)_VOLUME\b', line):
+            continue
+        match = re.fullmatch(r'VK_(DB|FILES)_VOLUME="([^"]*)"', line)
+        require(match and match[1] not in names)
+        names[match[1]] = match[2]
+    require(names.keys() == {'DB', 'FILES'})
+    db, files = names['DB'], names['FILES']
+    require(re.fullmatch(r'vorkiri_db(?:_[a-f0-9]{32})?', db)
+            and files == 'vorkiri_files' + db.removeprefix('vorkiri_db'))
+    return db, files
+
+
 def source(install):
-    for short, svc, dest in [('db', 'pg', '/var/lib/postgresql'), ('files', 'api', '/data/files')]:
-        name = 'vorkiri_' + short
+    db, files = volume_names(install)
+    generation = db.partition('vorkiri_db_')[2]
+    for name, svc, dest in [(db, 'pg', '/var/lib/postgresql'), (files, 'api', '/data/files')]:
         v = inspect('volume', name)
         path = VOLUMES / name / '_data'
+        labels = v.get('Labels') or {}
         require(v['Name'] == name and v['Driver'] == v['Scope'] == 'local' and not v['Options']
-                and v['Labels'].get(LABEL) == install and v['Mountpoint'] == str(path)
+                and labels.get(LABEL) == install and v['Mountpoint'] == str(path)
+                and (not generation or labels.get('io.vorkiri.generation') == generation)
                 and path.resolve(strict=True) == path and path.is_dir())
         container = 'vorkiri-' + svc + '-1'
         c = inspect('container', container)
-        labels = c['Labels']
-        require(c['Name'] == '/' + container and labels['com.docker.compose.project'] == 'vorkiri'
-                and labels['com.docker.compose.service'] == svc and labels.get(LABEL, install) == install)
+        labels = c.get('Labels') or {}
+        require(c['Name'] == '/' + container and labels.get(LABEL) == install
+                and labels.get('com.docker.compose.project') == 'vorkiri'
+                and labels.get('com.docker.compose.service') == svc)
         mounts = [m for m in c['Mounts'] if m['Destination'] == dest or m['Destination'].startswith(dest + '/')]
         require(len(mounts) == 1 and mounts[0]['Type'] == 'volume' and mounts[0]['Name'] == name
                 and mounts[0]['Source'] == str(path) and mounts[0]['Destination'] == dest)
         if svc == 'pg':
             pg = c['Id']
-            require(c['Running'] is True and re.fullmatch('[a-f0-9]{64}', pg) and labels.get(LABEL) == install)
+            require(c['Running'] is True and re.fullmatch('[a-f0-9]{64}', pg))
     return pg, path
 
 
@@ -369,6 +392,8 @@ def main(argv=None):
         parser.add_argument('--verify-latest', action='store_true')
         verify_latest = parser.parse_args(argv).verify_latest
         with guard():
+            # A killed updater releases flock before systemd can recover the selected generation.
+            require(not os.path.lexists(ROOT / 'update.pending'))
             run(verify_latest)
     except (Exception, KeyboardInterrupt) as exc:
         # Source line numbers only: never disclose command arguments or database rows.
