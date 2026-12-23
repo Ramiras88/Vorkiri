@@ -98,6 +98,24 @@ class Contract(unittest.TestCase):
         self.assertTrue(allowed_apt('Inst runc (a)\nInst docker.io (b)\nInst docker-compose-v2 (c)\nInst containerd (d)'))
         for x in ['Remv nginx','Inst docker.io [24] (upd)','Inst unrelated (1)','']:
             self.assertFalse(allowed_apt(x))
+    def test_apt_refuses_pending_changes_even_with_expected_packages(self):
+        plan = 'Inst docker.io (1)\nInst docker-compose-v2 (2)\n'
+        self.assertTrue(allowed_apt(plan + 'Conf docker.io (1)\nConf docker-compose-v2 (2)'))
+        for extra in ('Conf nginx (3)', 'Conf runc (1)', 'Inst runc [1] (2)',
+                      'Inst docker.io (4)', 'Conf docker.io (9)', 'Remv nginx',
+                      'Purg apache2', 'Inst containerd (', 'Conf docker.io'):
+            with self.subTest(extra=extra):
+                self.assertFalse(allowed_apt(plan + extra))
+
+    def test_apt_ubuntu_metadata_and_conf_order(self):
+        engine = 'docker.io (29.1.3-0ubuntu3~24.04.2 Ubuntu:24.04/noble-updates [amd64])'
+        compose = 'docker-compose-v2 (2.40.3+ds1-0ubuntu1~24.04.1 Ubuntu:24.04/noble-updates [amd64])'
+        start = f'Inst {engine}\nInst {compose}\n'
+        finish = f'Conf {engine}\nConf {compose}\n'
+        self.assertTrue(allowed_apt(start + finish))
+        self.assertFalse(allowed_apt(finish + start))
+        self.assertFalse(allowed_apt(start + finish + f'Conf {engine}'))
+
     def test_stream(self):
         import hashlib
         with tempfile.TemporaryDirectory() as d:

@@ -54,16 +54,27 @@ def precheck(line, profile, docker, port):
 
 
 def allowed_apt(plan):
-    installed=set()
+    # apt can configure unrelated half-installed packages without an Inst line.
+    allowed = {'runc', 'containerd', 'docker.io', 'docker-compose-v2', 'docker-cli'}
+    installed = {}
+    configured = set()
     for line in plan.splitlines():
-        if line.startswith(('Remv ', 'Purg ')):
+        action = line.split(maxsplit=1)[:1]
+        if not action or action[0] not in {'Inst', 'Conf', 'Remv', 'Purg'}:
+            continue
+        match = re.fullmatch(r'(Inst|Conf) ([^ ]+) \(([^\s()]+)(?: [^()]*)?\)', line)
+        if not match:
             return False
-        if line.startswith('Inst '):
-            parts=line.split()
-            if len(parts)<3 or not parts[2].startswith('('):
+        kind, name, version = match.groups()
+        if kind == 'Inst':
+            if name not in allowed or name in installed:
                 return False
-            installed.add(parts[1])
-    return {'docker.io','docker-compose-v2'} <= installed <= {'runc','containerd','docker.io','docker-compose-v2','docker-cli'}
+            installed[name] = version
+        else:
+            if installed.get(name) != version or name in configured:
+                return False
+            configured.add(name)
+    return {'docker.io', 'docker-compose-v2'} <= installed.keys()
 
 
 def owned(labels, key):
