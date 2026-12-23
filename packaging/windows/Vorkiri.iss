@@ -12,12 +12,12 @@ MinVersion=10.0.22000
 AppId=Vorkiri25.Desktop.Smoke
 DefaultDirName={src}\Тест установки
 CreateUninstallRegKey=no
-OutputBaseFilename=Smoke-@VERSION@
+OutputBaseFilename=Smoke-@EDITION@-@VERSION@
 #else
 AppId=Vorkiri25.Desktop
 DefaultDirName={localappdata}\Programs\Vorkiri Beta
 CreateUninstallRegKey=yes
-OutputBaseFilename=Vorkiri-@VERSION@-x64-Setup
+OutputBaseFilename=Vorkiri-@EDITION@-@VERSION@-x64-Setup
 AppMutex=Local\Vorkiri25.Desktop.Instance
 #endif
 UsePreviousAppDir=no
@@ -42,6 +42,10 @@ OutputDir=output
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+[Messages]
+russian.ReadyLabel1=Vorkiri Beta @EDITION@ для Windows. Установщик не меняет ничего на VPS.
+english.ReadyLabel1=Vorkiri Beta @EDITION@ for Windows. Setup makes no changes to your VPS.
+
 [Files]
 @FILES@
 
@@ -65,10 +69,18 @@ begin
   Result := (A <> $FFFFFFFF) and ((A and $400) = 0);
 end;
 
+function Absent(Path: String): Boolean;
+begin
+  Result := False;
+  if Attributes(Path) <> $FFFFFFFF then Exit;
+  { Only ERROR_FILE_NOT_FOUND, never a directory, link or access failure. }
+  Result := DLLGetLastError = 2;
+end;
+
 function Matches(Base, Name, Digest: String): Boolean;
 begin
   Result := False;
-  if not Plain(Base + Name) then Exit;
+  if not Plain(Base + Name) or not FileExists(Base + Name) then Exit;
   Result := CompareText(GetSHA256OfFile(Base + Name), Digest) = 0;
 end;
 

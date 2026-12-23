@@ -464,16 +464,24 @@ f=msg["files"]
 ns={"__name__":"vk_install"}
 exec(compile(f["deploy.py"],"deploy.py","exec"),ns)
 ns["provision"](msg["options"],f,s)'"#;
-const PACKAGE: &str = "Нет проверенного комплекта сервера. Нужен файл vorkiri-server.tar.gz рядом с Vorkiri.";
+const PACKAGE: &str = "Комплект сервера отсутствует или повреждён. Установите Vorkiri Owner из проверенного источника.";
 const FAILED: &str =
     "Установка не подтверждена. Проверьте состояние VPS перед повтором. Не удаляйте существующие данные.";
 const CHANGED: &str = "Условия на VPS изменились или Docker не пуст. Повторите проверку на выделенном сервере.";
 const ARCHIVE_LEN: u64 = 223925713;
 const ARCHIVE_SHA: &str = "c1a9b9a54e9d3f61a760a6268a67f29ba0d042fd502e944f8dc5bf7cad63e8cd";
+fn archive_path() -> Check<PathBuf> {
+    Ok(std::env::current_exe().map_err(|_| PACKAGE)?.with_file_name("vorkiri-server.tar.gz"))
+}
+// Availability hint only. Installation still requires the digest of the opened file.
+pub(crate) fn has_server_package() -> bool {
+    archive_path()
+        .is_ok_and(|path| path.symlink_metadata().is_ok_and(|meta| meta.is_file() && meta.len() == ARCHIVE_LEN))
+}
 fn archive() -> Check<std::fs::File> {
     use sha2::{Digest, Sha256};
     use std::io::{Read, Seek};
-    let path = std::env::current_exe().map_err(|_| PACKAGE)?.with_file_name("vorkiri-server.tar.gz");
+    let path = archive_path()?;
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
     #[cfg(windows)]
@@ -699,6 +707,14 @@ mod tests {
         ] {
             assert!(matches!(ready(&bad), Err(INVALID)));
         }
+    }
+    #[test]
+    #[ignore = "Place the libtest next to a staged archive, not in an installation"]
+    fn edition27_archive_read_only() {
+        let kind = std::env::var("VK_PACKAGE_FIXTURE").unwrap();
+        assert!(matches!(kind.as_str(), "owner" | "client" | "damaged"));
+        assert_eq!(has_server_package(), kind != "client");
+        assert_eq!(archive().is_ok(), kind == "owner");
     }
     #[test]
     fn inspect_checks_stopped_containers_and_orphan_volumes() {

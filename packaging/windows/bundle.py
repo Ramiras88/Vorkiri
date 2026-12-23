@@ -3,7 +3,7 @@ import argparse
 import hashlib
 import io
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import subprocess
 import sys
@@ -22,6 +22,8 @@ ASSETS = {
     'legal23/Fonts/TWEMOJI-LICENSE.txt': 'apps/desktop/assets/fonts/TWEMOJI-LICENSE.txt',
 }
 FILES = ('Vorkiri.exe', 'Source.zip', 'legal23/DEPENDENCIES.txt', *ASSETS)
+SERVER = 'vorkiri-server.tar.gz'
+OWNER_FILES = FILES + (SERVER,)
 
 
 def require(ok, message):
@@ -33,18 +35,31 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def server_archive(files, path):
+    source = files.get('apps/desktop/src/provision.rs', b'')
+    lengths = re.findall(rb'^const ARCHIVE_LEN: u64 = ([1-9][0-9]*);\r?$', source, re.M)
+    digests = re.findall(rb'^const ARCHIVE_SHA: &str = "([a-f0-9]{64})";\r?$', source, re.M)
+    require(len(lengths) == len(digests) == 1, 'invalid frozen server archive pins')
+    size = int(lengths[0])
+    require(path.is_file() and path.stat().st_size == size, 'server archive length')
+    data = path.read_bytes()
+    require(len(data) == size and sha(data) == digests[0].decode('ascii'), 'server archive digest')
+    return data
+
+
 def manifest(pins):
     return ''.join(f'{pins[k]}  {k}\n' for k in sorted(pins)).encode('ascii')
 
 
-def parse(data):
+def parse(data, *, owner=False):
+    expected = OWNER_FILES if owner else FILES
     pins = {}
     for row in data.decode('ascii').splitlines():
         digest, _, name = row.partition('  ')
-        require(re.fullmatch('[a-f0-9]{64}', digest) and name in FILES, 'invalid release entry')
+        require(re.fullmatch('[a-f0-9]{64}', digest) and name in expected, 'invalid release entry')
         require(name not in pins, 'duplicate release entry')
         pins[name] = digest
-    require(set(pins) == set(FILES), 'incomplete release')
+    require(set(pins) == set(expected), 'incomplete release')
     return pins
 
 
@@ -56,8 +71,10 @@ def previous(data, expected):
 def rule(releases):
     groups = []
     for pins in releases:
-        checked = parse(manifest(pins))
+        checked = parse(manifest(pins), owner=SERVER in pins)
         checks = [f"Matches(Base, '{name}', '{digest}')" for name, digest in checked.items()]
+        if SERVER not in checked:
+            checks.insert(0, f"Absent(Base + '{SERVER}')")
         groups.append('(' + ' and\n    '.join(checks).replace('/', '\\') + ')')
     return ' or '.join(groups)
 
@@ -102,11 +119,45 @@ def client(path, expected, version):
     return data
 
 
-def render(files, version, lines, releases):
+def build_payload(files, exe, rows, edition, server_path, old):
+    require(edition in ('client', 'owner') and (edition == 'owner') == (server_path is not None),
+            'wrong server archive option for edition')
+    header = 'Rust dependencies (normal edges only). See NOTICE.txt and Source.zip for native components.\n'
+    payload = {
+        'Vorkiri.exe': exe,
+        'Source.zip': archive(files),
+        'legal23/DEPENDENCIES.txt': (header + '\n'.join(rows) + '\n').encode(),
+        **{name: files[src] for name, src in ASSETS.items()},
+    }
+    # Keep the edition identifiable even if an Owner installation loses its archive.
+    notice = payload['NOTICE.txt']
+    owner_notice = notice + '\nКомплект для Windows: Vorkiri Owner.\n'.encode()
+    payload['NOTICE.txt'] = notice + '\nКомплект для Windows: Vorkiri Client.\n'.encode()
+    client_pins = {k: sha(v) for k, v in payload.items()}
+    releases = [client_pins]
+    if edition == 'owner':
+        payload['NOTICE.txt'] = owner_notice
+        payload[SERVER] = server_archive(files, server_path)
+        releases.insert(0, {**client_pins, 'NOTICE.txt': sha(owner_notice), SERVER: sha(payload[SERVER])})
+    if old is not None:
+        require(SERVER not in old and old['NOTICE.txt'] != sha(owner_notice), 'expected a plain previous release')
+        releases.append(old)
+    return payload, releases
+
+
+def render(files, version, edition, releases):
+    names = OWNER_FILES if edition == 'owner' else FILES
+    require(edition in ('client', 'owner') and releases and tuple(releases[0]) == names
+            and all(SERVER not in pins for pins in releases[1:]), 'wrong payload for edition')
+    lines = []
+    for i, name in enumerate(names):
+        dest = PureWindowsPath('{app}', name)
+        lines.append(f'Source: "item{i}.bin"; DestDir: "{dest.parent}"; DestName: "{dest.name}"; Flags: ignoreversion')
     script = files.get('packaging/windows/Vorkiri.iss')
     require(script, 'missing frozen installer script')
     template = script.decode('utf-8-sig')
-    for key, value in [('@VERSION@', version), ('@FILES@', '\n'.join(lines)), ('@ACCEPT@', rule(releases))]:
+    for key, value in [('@VERSION@', version), ('@EDITION@', edition.capitalize()),
+                       ('@FILES@', '\n'.join(lines)), ('@ACCEPT@', rule(releases))]:
         require(key in template, 'installer template mismatch')
         template = template.replace(key, value)
     return template
@@ -121,36 +172,30 @@ def package(a):
     rows = dependencies(a.deps.read_text(encoding='utf-8'))
     for component in ('sivryn-desktop', 'sivryn-media', 'webrtc-sys'):
         require(any(row.startswith(component + ' v') for row in rows), 'incomplete cargo tree')
-    payload = {name: files[src] for name, src in ASSETS.items()}
-    payload['Vorkiri.exe'] = client(a.exe, a.sha256, version)
-    payload['Source.zip'] = archive(files)
-    header = 'Rust dependencies (normal edges only). See NOTICE.txt and Source.zip for native components.\n'
-    payload['legal23/DEPENDENCIES.txt'] = (header + '\n'.join(rows) + '\n').encode()
-    pins = {k: sha(v) for k, v in payload.items()}
-    releases = [pins]
+    require(files.get('packaging/windows/bundle.py') == Path(__file__).read_bytes(), 'wrong packaging revision')
+    old = None
     if a.previous:
         path, digest = a.previous
-        releases.append(previous(Path(path).read_bytes(), digest))
-    require(files.get('packaging/windows/bundle.py') == Path(__file__).read_bytes(), 'wrong packaging revision')
-    lines = []
+        old = previous(Path(path).read_bytes(), digest)
+    payload, releases = build_payload(files, client(a.exe, a.sha256, version), rows, a.edition, a.server_archive, old)
+    pins = releases[0]
+    text = render(files, version, a.edition, releases)
+    require(a.iscc.name.lower() == 'iscc.exe' and sha(a.iscc.read_bytes()) == a.compiler_sha256, 'compiler digest')
     a.work.mkdir(parents=True, exist_ok=False)
     stage = a.work.resolve()
-    for i, name in enumerate(FILES):
-        src = f'item{i}.bin'
-        (stage / src).write_bytes(payload[name])
-        dest = '{app}' + (('\\' + str(Path(name).parent)) if '/' in name else '')
-        lines.append(f'Source: "{src}"; DestDir: "{dest}"; DestName: "{Path(name).name}"; Flags: ignoreversion')
-    text = render(files, version, lines, releases)
+    for i, name in enumerate(pins):
+        (stage / f'item{i}.bin').write_bytes(payload[name])
+    del payload
     (stage / 'Vorkiri.iss').write_text(text, encoding='utf-8-sig')
-    (stage / 'Vorkiri.ico').write_bytes(payload['Vorkiri.ico'])
+    (stage / 'Vorkiri.ico').write_bytes(files[ASSETS['Vorkiri.ico']])
     (stage / 'payload.sha256').write_bytes(manifest(pins))
     env = dict.fromkeys(('TEMP', 'TMP', 'TMPDIR', 'APPDATA', 'LOCALAPPDATA', 'HOME', 'USERPROFILE'), str(stage))
     env.update(SystemRoot=os.environ['SystemRoot'], WINDIR=os.environ['SystemRoot'],
                PATH=str(Path(os.environ['SystemRoot']) / 'System32'))
-    require(a.iscc.name.lower() == 'iscc.exe' and sha(a.iscc.read_bytes()) == a.compiler_sha256, 'compiler digest')
     for smoke in (False, True):
-        for i, name in enumerate(FILES):
-            require(sha((stage / f'item{i}.bin').read_bytes()) == pins[name], name)
+        for i, name in enumerate(pins):
+            with (stage / f'item{i}.bin').open('rb') as staged:
+                require(hashlib.file_digest(staged, 'sha256').hexdigest() == pins[name], name)
         args = [a.iscc.resolve(), '/Q', *(['/DIsolatedSmoke'] if smoke else []), 'Vorkiri.iss']
         result = subprocess.run(args, cwd=stage, env=env, capture_output=True, timeout=360,
                                 stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -158,17 +203,20 @@ def package(a):
             print((result.stdout + result.stderr).decode('utf-8', 'replace')[-1600:], file=sys.stderr)
             result.check_returncode()
     out = stage / 'output'
-    setup = f'Vorkiri-{version}-x64-Setup.exe'
-    smoke = f'Smoke-{version}.exe'
+    label = a.edition.capitalize()
+    setup = f'Vorkiri-{label}-{version}-x64-Setup.exe'
+    smoke = f'Smoke-{label}-{version}.exe'
     require({p.name for p in out.iterdir()} == {setup, smoke}, 'unexpected compiler output')
-    (stage / smoke).write_bytes((out / smoke).read_bytes())
-    (out / smoke).unlink()
-    (out / 'SHA256SUMS').write_bytes(manifest({setup: sha((out / setup).read_bytes())}))
-    print('PACKAGED', version, len(rows), 'dependencies; manifest', sha(manifest(pins)))
+    (out / smoke).rename(stage / smoke)
+    with (out / setup).open('rb') as binary:
+        (out / 'SHA256SUMS').write_bytes(manifest({setup: hashlib.file_digest(binary, 'sha256').hexdigest()}))
+    print('PACKAGED', label, version, len(rows), 'dependencies; manifest', sha(manifest(pins)))
 
 
-if __name__ == '__main__':
-    p = argparse.ArgumentParser(description=__doc__)
+def arguments(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    p.add_argument('--edition', choices=('client', 'owner'), required=True)
+    p.add_argument('--server-archive', type=Path, help='required for owner only')
     p.add_argument('--tree', required=True)
     p.add_argument('--exe', type=Path, required=True)
     p.add_argument('--sha256', required=True)
@@ -179,4 +227,11 @@ if __name__ == '__main__':
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument('--previous', nargs=2, metavar=('MANIFEST', 'SHA256'))
     mode.add_argument('--fresh-only', action='store_true')
-    package(p.parse_args())
+    args = p.parse_args(argv)
+    if (args.edition == 'owner') != (args.server_archive is not None):
+        p.error('--server-archive is required for owner and forbidden for client')
+    return args
+
+
+if __name__ == '__main__':
+    package(arguments())

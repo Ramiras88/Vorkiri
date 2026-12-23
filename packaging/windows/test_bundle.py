@@ -1,14 +1,63 @@
+import re
 import unittest
-from io import BytesIO
+from contextlib import redirect_stderr
+from io import BytesIO, StringIO
+from pathlib import Path
 from zipfile import ZipFile
 
 import bundle as b
+
+SERVER = 'vorkiri-server.tar.gz'
+
+
+def accepts(rule, installed):
+    # Evaluate the generated OR of whole manifests, without running Setup.
+    for group in rule.split(' or '):
+        checks = []
+        for term in group[1:-1].split(' and\n    '):
+            if term == f"Absent(Base + '{SERVER}')":
+                checks.append(SERVER not in installed)
+            else:
+                name, digest = re.fullmatch(r"Matches\(Base, '([^']+)', '([a-f0-9]{64})'\)", term).groups()
+                checks.append(installed.get(name.replace('\\', '/')) == digest)
+        if all(checks):
+            return True
+    return False
 
 
 class BundleTest(unittest.TestCase):
     def setUp(self):
         self.old = {name: b.sha(('old ' + name).encode()) for name in b.FILES}
         self.new = {name: b.sha(('new ' + name).encode()) for name in b.FILES}
+
+    def test_edition_cli(self):
+        base = ['--tree', 'a' * 40, '--exe', 'app.exe', '--sha256', 'b' * 64, '--deps', 'deps',
+                '--work', 'work', '--iscc', 'ISCC.exe', '--compiler-sha256', 'c' * 64]
+        client = ['--edition', 'client']
+        owner = ['--edition', 'owner']
+        archive = ['--server-archive', 'server.tar.gz']
+        modes = [['--fresh-only'], ['--previous', 'old', 'd' * 64]]
+        for mode in modes:
+            self.assertIsNone(b.arguments(base + mode + client).server_archive)
+            self.assertEqual(b.arguments(base + mode + owner + archive).server_archive, Path(archive[1]))
+        for args in [[], client, client + modes[0] + modes[1], modes[0], modes[0] + owner,
+                     modes[0] + client + archive, modes[0] + ['--edition', 'other']]:
+            with self.subTest(args=args), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                b.arguments(base + args)
+
+    def test_archive_matches_both_frozen_constants(self):
+        path = Path(__file__)
+        data = path.read_bytes()
+        length = f'const ARCHIVE_LEN: u64 = {len(data)};\n'
+        digest = f'const ARCHIVE_SHA: &str = "{b.sha(data)}";\n'
+        source = 'apps/desktop/src/provision.rs'
+        self.assertEqual(b.server_archive({source: (length + digest).encode()}, path), data)
+        for bad in ['', length, digest, length * 2 + digest, length + digest * 2,
+                    length.replace(str(len(data)), '1') + digest,
+                    length + digest.replace(b.sha(data), '0' * 64),
+                    length + digest.replace(b.sha(data), 'invalid')]:
+            with self.subTest(source=bad), self.assertRaises(ValueError):
+                b.server_archive({source: bad.encode()}, path)
 
     def test_exact_manifest(self):
         self.assertEqual(b.parse(b.manifest(self.old)), self.old)
@@ -33,14 +82,86 @@ class BundleTest(unittest.TestCase):
                 self.assertIn(name.replace('/', '\\'), term)
                 self.assertIn(digest, term)
 
+    def test_exact_owner_manifest_and_stray_archive(self):
+        owner = {**self.new, 'NOTICE.txt': b.sha(b'owner'), SERVER: b.sha(b'archive')}
+        client_rule = b.rule([self.new, self.old])
+        self.assertFalse(accepts(client_rule, {**self.new, SERVER: owner[SERVER]}))
+        self.assertEqual(b.parse(b.manifest(owner), owner=True), owner)
+        for name in owner:
+            with self.subTest(missing=name), self.assertRaises(ValueError):
+                b.parse(b.manifest({k: v for k, v in owner.items() if k != name}), owner=True)
+        data = b.manifest(owner)
+        with self.assertRaises(ValueError):
+            b.previous(data, b.sha(data))
+        owner_rule = b.rule([owner, self.new, self.old])
+        for plain in [self.new, self.old]:
+            for rule in [client_rule, owner_rule]:
+                self.assertTrue(accepts(rule, plain))
+                self.assertFalse(accepts(rule, {**plain, SERVER: owner[SERVER]}))
+                self.assertFalse(accepts(rule, {**plain, SERVER: 'stray'}))
+                self.assertFalse(accepts(rule, {**self.old, 'Vorkiri.exe': self.new['Vorkiri.exe']}))
+        self.assertTrue(accepts(owner_rule, owner))
+        self.assertFalse(accepts(client_rule, owner))
+        for rule in [client_rule, owner_rule]:
+            self.assertFalse(accepts(rule, {**owner, SERVER: b.sha(b'changed')}))
+            self.assertFalse(accepts(rule, {k: v for k, v in owner.items() if k != SERVER}))
+
+    def test_payload_and_upgrade_matrix(self):
+        path = Path(__file__)
+        blob = path.read_bytes()
+        files = {src: src.encode() for src in b.ASSETS.values()}
+        files['apps/desktop/src/provision.rs'] = (
+            f'const ARCHIVE_LEN: u64 = {len(blob)};\nconst ARCHIVE_SHA: &str = "{b.sha(blob)}";\n').encode()
+        for old in [None, self.old]:
+            common = (files, b'client exe', ['lib v1 | MIT'])
+            client, plain = b.build_payload(*common, 'client', None, old)
+            owner, full = b.build_payload(*common, 'owner', path, old)
+            self.assertEqual(len(b.FILES), 9)
+            self.assertEqual(tuple(client), b.FILES)
+            self.assertEqual(tuple(owner), b.FILES + (SERVER,))
+            self.assertEqual(owner[SERVER], blob)
+            self.assertEqual([k for k in client if client[k] != owner[k]], ['NOTICE.txt'])
+            for payload, releases in [(client, plain), (owner, full)]:
+                self.assertIn(files['NOTICE.md'], payload['NOTICE.txt'])
+                self.assertEqual(releases[0], {k: b.sha(v) for k, v in payload.items()})
+                self.assertEqual(accepts(b.rule(releases), self.old), old is not None)
+                self.assertTrue(accepts(b.rule(releases), plain[0]))
+                self.assertEqual(accepts(b.rule(releases), full[0]), payload is owner)
+                stripped = {k: v for k, v in full[0].items() if k != SERVER}
+                self.assertFalse(accepts(b.rule(releases), stripped))
+            with self.assertRaises(ValueError):
+                b.build_payload(*common, 'client', None, stripped)
+
     def test_render_uses_frozen_script_and_both_releases(self):
-        files = {'packaging/windows/Vorkiri.iss': b'frozen @VERSION@ @FILES@ @ACCEPT@'}
-        script = b.render(files, '0.1.0.26', ['first', 'second'], [self.new, self.old])
-        self.assertTrue(script.startswith('frozen 0.1.0.26 first\nsecond '))
+        files = {'packaging/windows/Vorkiri.iss': b'frozen @EDITION@ @VERSION@ @FILES@ @ACCEPT@'}
+        script = b.render(files, '0.1.0.27', 'client', [self.new, self.old])
+        self.assertTrue(script.startswith('frozen Client 0.1.0.27 Source: "item0.bin"'))
         self.assertIn(self.new['Source.zip'], script)
         self.assertIn(self.old['Source.zip'], script)
         with self.assertRaises(ValueError):
-            b.render({}, '0.1.0.26', [], [self.new])
+            b.render({}, '0.1.0.27', 'client', [self.new])
+
+    def test_setup_files_and_output_names_by_edition(self):
+        files = {'packaging/windows/Vorkiri.iss': (b.HERE / 'Vorkiri.iss').read_bytes()}
+        owner = {**self.new, 'NOTICE.txt': b.sha(b'owner'), SERVER: b.sha(b'archive')}
+        for label, releases in [('Client', [self.new, self.old]), ('Owner', [owner, self.new, self.old])]:
+            script = b.render(files, '0.1.0.27', label.lower(), releases)
+            self.assertIn(f'OutputBaseFilename=Vorkiri-{label}-0.1.0.27-x64-Setup\n', script)
+            self.assertIn(f'OutputBaseFilename=Smoke-{label}-0.1.0.27\n', script)
+            self.assertIn('AppId=Vorkiri25.Desktop\n', script)
+            self.assertIn(r'DefaultDirName={localappdata}\Programs\Vorkiri Beta', script)
+            self.assertIn('DLLGetLastError = 2', script)
+            self.assertIn('VPS', script)
+            lines = [line for line in script.splitlines() if line.startswith('Source:')]
+            self.assertEqual(len(lines), len(releases[0]))
+            for i, (name, line) in enumerate(zip(releases[0], lines, strict=True)):
+                self.assertIn(f'"item{i}.bin"', line)
+                self.assertIn(f'DestName: "{Path(name).name}"', line)
+            self.assertEqual(SERVER in '\n'.join(lines), label == 'Owner')
+            self.assertEqual(owner[SERVER] in script, label == 'Owner')
+        for edition, releases in [('client', [owner]), ('client', [self.new, owner]), ('owner', [self.new])]:
+            with self.assertRaises(ValueError):
+                b.render(files, '0.1.0.27', edition, releases)
 
     def test_smoke_is_separate(self):
         script = (b.HERE / 'Vorkiri.iss').read_text(encoding='utf-8-sig')

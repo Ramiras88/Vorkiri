@@ -4,7 +4,7 @@
 
 Vorkiri is a self-hosted Windows chat and calling app for friends. You rent a virtual private server (VPS) and set it up from the Windows client. You and a friend can then talk in voice rooms, share a screen, send messages and exchange files. Your friend only needs the client and a personal invitation, not access to the VPS.
 
-**Pre-release source code.** This repository does not include a Windows installer or the server image archive. The experimental wizard requires a compatible Windows x64 client and a matching `vorkiri-server.tar.gz` next to the executable. Building the client alone does not produce that archive. Use a new, dedicated VPS only. A normal installation is permanent, not a trial or an upgrade.
+**Pre-release source code.** This repository does not include a Windows installer or the server image archive. The experimental wizard requires a compatible Windows x64 client and a matching `vorkiri-server.tar.gz` next to the executable. Use **Vorkiri Client** for invitations or **Vorkiri Owner** to include the server archive in the Windows installation. Both install the same app. Neither installer connects to your VPS. Building the client alone does not produce that archive. Use a new, dedicated VPS only. A normal installation is permanent, not a trial or an upgrade.
 
 ## Set up a server from Windows
 
@@ -43,7 +43,7 @@ On **«Сервер готов»** (Server ready), save each code separately in 
 
 ## Join a friend
 
-1. Copy the complete Friend invitation from the owner. In the Windows client, select **«Присоединиться по приглашению»** (Join by invitation), then **«Вставить приглашение из буфера»** (Paste invitation from clipboard). Do not paste it into the profile ID field. No terminal or separate profile import is needed for this invitation.
+1. Copy the complete Friend invitation from the owner. In the Windows client, select **«Присоединиться по приглашению»** (Join by invitation), then **«Вставить»** (Paste, or Ctrl+V) and **«Продолжить»** (Continue). **«Использовать локальный профиль»** is an alternative for an existing local profile. No terminal or separate profile import is needed for this invitation.
 2. The wizard saves the public server profile locally and shows its address. Confirm the address and port with the owner through another trusted channel. If they differ, click **«Назад»** (Back) and stop.
 3. Click **«К вводу кода»**, paste **the same Friend invitation again** at sign-in and click **«Войти»**. The first paste imports the profile; the second signs you in. This flow skips automatic sign-in to a previously saved account.
 

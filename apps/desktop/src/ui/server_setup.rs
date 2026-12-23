@@ -42,6 +42,9 @@ enum Login {
 struct Wizard {
     page: Page,
     invited: bool,
+    use_local: bool,
+    has_package: bool,
+    invitation: Option<crate::handoff::PendingProfile>,
     name: String,
     host: String,
     port: String,
@@ -65,7 +68,10 @@ struct Wizard {
 }
 impl Wizard {
     fn new() -> Self {
-        Self { port: "22".into(), ..Self::default() }
+        Self { port: "22".into(), has_package: crate::provision::has_server_package(), ..Self::default() }
+    }
+    fn pasting_invite(&self) -> bool {
+        self.page == Page::Select && self.invited && !self.use_local
     }
     fn target(&self) -> Result<Target, &'static str> {
         if self.name.trim().is_empty() || self.name.chars().count() > 48 || self.name.chars().any(char::is_control) {
@@ -113,6 +119,7 @@ impl Wizard {
     fn verified_plan(&self) -> Option<&Inspection> {
         let info = self.report.as_ref()?;
         (self.page == Page::Plan
+            && self.has_package
             && info.plan().is_some()
             && info.installable()
             && self.target().ok().as_ref() == Some(info.flow.target()))
@@ -154,6 +161,7 @@ impl Wizard {
         }
     }
     fn invalidate(&mut self) {
+        self.invitation = None;
         self.clear_consent();
         self.cancel = None;
         self.attempt = None;
@@ -223,6 +231,10 @@ impl Wizard {
                 self.page = Page::Review;
             }
             Page::Select => {
+                if self.pasting_invite() {
+                    let pending = self.invitation.as_ref().ok_or("Сначала вставьте приглашение от друга.")?;
+                    self.pin = pending.save()?;
+                }
                 self.endpoint = server_profile::preview(&self.pin)
                     .map_err(|_| "Проверьте идентификатор и наличие профиля на компьютере.")?;
                 self.page = Page::Review;
@@ -268,6 +280,10 @@ const CSS: &str = r#"
 .vk-setup .summary25 {padding:14px;background:var(--bg-3);border-radius:10px;overflow-wrap:anywhere;}
 .vk-setup .h25 {font-size:1.28rem;font-weight:700;}
 .vk-setup .consent29 {justify-content:flex-start;text-align:left;height:auto;min-height:38px;padding:8px 12px;font-size:0.88rem;}
+.vk-setup .paste27 {height:72px;width:100%;min-width:0;padding:0 16px;justify-content:space-between;gap:12px;border:1px solid var(--border-strong);background:var(--bg-3);}
+.vk-setup .paste27:hover {border-color:var(--accent-text);background:var(--bg-active);}
+.vk-setup .paste27 .paste-action {color:var(--accent-text);font-weight:600;}
+.vk-setup .local27 {align-self:flex-start;gap:8px;font-size:0.88rem;}
 .vk-setup .action29 {align-self:flex-start;max-width:100%;font-size:0.9rem;}
 .vk-setup .foot25 .caption25 {min-width:0;overflow-wrap:anywhere;}
 .vk-setup .foot25 .button {flex-shrink:0;}
@@ -379,6 +395,7 @@ fn screen(mut wizard: Signal<Wizard>) -> Element {
         Page::Details => "Далее",
         Page::Trust => "Далее",
         Page::Report => "План установки",
+        Page::Select if w.invited => "Продолжить",
         Page::Select => "Проверить профиль",
         Page::Review if w.invited => "К вводу кода",
         Page::Review => "Открыть сервер",
@@ -392,7 +409,13 @@ fn screen(mut wizard: Signal<Wizard>) -> Element {
         "Доступ по SSH нужен только для настройки. Друзья войдут по приглашению."
     };
     rsx! {
-        div{class:"root theme-dark vk-setup",onkeydown:move |e| if e.key()==Key::Escape{wizard.write().back()},
+        div{class:"root theme-dark vk-setup",onkeydown:move |e| {
+            if e.key()==Key::Escape {wizard.write().back();}
+            else if wizard.peek().pasting_invite() && paste_shortcut(&e) {
+                e.prevent_default();
+                if !e.is_auto_repeating() {import_invitation(wizard);}
+            }
+        },
             style{{super::STYLE}} style{{CSS}}
             div{class:if page==Page::Home{"box25 home25"}else{"box25"},
                 div{class:"line25 bar25", Logo{size:35} span{class:"wordmark","Vorkiri"} span{class:"caption25","{title}"}}
@@ -405,11 +428,11 @@ fn screen(mut wizard: Signal<Wizard>) -> Element {
                         }
                         button{id:"create-server",class:"button option25",onclick:move |_|if wizard.peek().page==Page::Home {wizard.write().page=Page::Details;},
                             Svg{icon:Icon::CirclePlus,size:23}
-                            div{class:"stack25",span{"Создать свой сервер"} span{class:"caption25","Подготовить параметры VPS по шагам"}}
+                            div{class:"stack25",span{"Создать свой сервер"} span{class:"caption25",if w.has_package{"Подготовить параметры VPS по шагам"}else{"Для установки нужен комплект Owner"}}}
                         }
                         button{id:"join-invite",class:"button option25",onclick:move |_|{let mut f=wizard.write();if f.page==Page::Home {f.invited=true;f.page=Page::Select;}},
                             Svg{icon:Icon::UserPlus,size:23}
-                            div{class:"stack25",span{"Присоединиться по приглашению"} span{class:"caption25","Вставить код от друга или выбрать профиль"}}
+                            div{class:"stack25",span{"Присоединиться по приглашению"} span{class:"caption25","Вставить приглашение от друга"}}
                         }
                     }
                 }else{
@@ -483,7 +506,11 @@ fn details(mut wizard: Signal<Wizard>) -> Element {
         Login::Sudo => "Вход по ключу id_ed25519. Проверка не запрашивает права sudo.",
     };
     rsx! {
-        div{class:"stack25",h1{class:"h25","Доступ к VPS"} span{class:"caption25","Укажите сервер, на котором будет работать Vorkiri."}}
+        div{class:"stack25",h1{class:"h25","Доступ к VPS"} if w.has_package {
+                span{class:"caption25","Укажите сервер, на котором будет работать Vorkiri."}
+            }else{
+                span{id:"package-note",class:"caption25","Сейчас доступна только проверка VPS. Для установки нужен Vorkiri Owner."}
+            }}
         div{class:"stack25",label{class:"label25",r#for:"vps-name","Название сервера"}
             input{id:"vps-name",class:"input",r#type:"text",placeholder:"Название для друзей",value:"{w.name}",
                 oninput:move|e|{let mut f=wizard.write();if f.page!=Page::Details{return;}f.invalidate();f.name=e.value();}}
@@ -609,6 +636,8 @@ fn inspection(wizard: Signal<Wizard>) -> Element {
                     {consent_button(wizard, Consent::Docker)}
                 }
                 {consent_button(wizard, Consent::Install)}
+            }else if plan.is_some() && !w.has_package {
+                span{id:"package-note",class:"caption25","Для установки закройте Vorkiri и запустите установщик Owner. Повторите проверку после обновления."}
             }else if plan.is_some(){
                 span{class:"caption25","Только предварительный план. Для установки проверьте VPS по SSH через IPv4 с правами root."}
             }
@@ -714,14 +743,17 @@ fn clipboard_text() -> Option<String> {
         TEST_CLIP.with(|c| c.borrow().clone())
     }
 }
+fn paste_shortcut(e: &KeyboardEvent) -> bool {
+    e.modifiers().ctrl() && e.code() == Code::KeyV || e.modifiers().shift() && e.code() == Code::Insert
+}
 fn paste_pin(mut wizard: Signal<Wizard>, e: KeyboardEvent) {
-    if !(e.modifiers().ctrl() && e.code() == Code::KeyV || e.modifiers().shift() && e.code() == Code::Insert) {
+    if !paste_shortcut(&e) {
         return;
     }
     // Reject a portable pass before the native text editor can display it.
     e.prevent_default();
     let mut w = wizard.write();
-    if w.page != Page::Select || e.is_auto_repeating() {
+    if w.page != Page::Select || w.pasting_invite() || e.is_auto_repeating() {
         return;
     }
     w.invalidate();
@@ -736,22 +768,18 @@ fn paste_pin(mut wizard: Signal<Wizard>, e: KeyboardEvent) {
 }
 fn import_invitation(mut wizard: Signal<Wizard>) {
     let mut w = wizard.write();
-    if w.page != Page::Select || !w.invited {
+    if !w.pasting_invite() {
         return;
     }
     w.invalidate();
     w.pin.clear();
-    let result = clipboard_text()
-        .as_deref()
-        .ok_or("Буфер недоступен. Скопируйте приглашение ещё раз.")
-        .and_then(crate::handoff::import_pass)
-        .and_then(|pin| {
-            w.pin = pin;
-            w.advance()
-        });
-    if let Err(message) = result {
-        w.pin.clear();
-        w.error = Some(message);
+    let Some(value) = clipboard_text() else {
+        w.error = Some("Буфер недоступен. Скопируйте приглашение ещё раз.");
+        return;
+    };
+    match crate::handoff::prepare_pass(&value) {
+        Ok(profile) => w.invitation = Some(profile),
+        Err(_) => w.error = Some("Не удалось прочитать приглашение. Скопируйте его целиком."),
     }
 }
 fn installation(wizard: Signal<Wizard>) -> Element {
@@ -792,25 +820,49 @@ fn select_profile(mut wizard: Signal<Wizard>) -> Element {
         }else if w.invited {
             h1{class:"h25","Присоединиться по приглашению"}
             if w.page==Page::Select {
-                span{id:"invite-guide",class:"caption25","Скопируйте приглашение целиком. Vorkiri сохранит профиль на этом компьютере и покажет адрес до входа."}
-                button{id:"import-pass",class:"button action29",onclick:move |_|import_invitation(wizard),"Вставить приглашение из буфера"}
+                if !w.use_local {
+                    span{id:"invite-guide",class:"caption25","Скопируйте приглашение целиком. Нажмите на поле или используйте Ctrl+V."}
+                    button{id:"import-pass",class:"button paste27",onclick:move |_|import_invitation(wizard),
+                        span{id:"invite-field",class:"line25",role:"status",
+                            if w.invitation.is_some(){
+                                Svg{icon:Icon::Check,size:20} "Приглашение вставлено"
+                            }else{
+                                Svg{icon:Icon::Clipboard,size:20} "Вставьте приглашение от друга"
+                            }
+                        }
+                        span{class:"paste-action",if w.invitation.is_some(){"Заменить"}else{"Вставить"}}
+                    }
+                    span{class:"caption25","Код скрыт. Нажмите «Продолжить», чтобы сохранить профиль и сверить адрес сервера до входа."}
+                }
+                button{id:"toggle-local",class:"button ghost local27",aria_expanded:if w.use_local{"true"}else{"false"},
+                    onclick:move |_| {
+                        let mut f=wizard.write();
+                        if f.page==Page::Select && f.invited {
+                            f.invalidate();
+                            f.pin.clear();
+                            f.use_local=!f.use_local;
+                        }
+                    },
+                    Svg{icon:if w.use_local{Icon::ChevronDown}else{Icon::ChevronRight},size:16}
+                    "Использовать локальный профиль"
+                }
             }
         }else{
             h1{class:"h25","Подключить существующий сервер"}
         }
-        if w.page==Page::Select{
-            span{class:"caption25","Есть локальный профиль? Введите только его идентификатор, не код приглашения."}
+        if w.page==Page::Select && !w.pasting_invite(){
+            span{class:"caption25","Введите идентификатор сохранённого профиля, а не приглашение."}
             div{class:"stack25",label{class:"label25",r#for:"profile-pin","Идентификатор профиля · SHA-256"}
                 input{id:"profile-pin",class:"input",r#type:"text",placeholder:"64 символа",value:"{w.pin}",
                     onkeydown:move |e|paste_pin(wizard,e),
-                    oninput:move|e|{let mut f=wizard.write();if f.page!=Page::Select{return;}f.invalidate();
+                    oninput:move|e|{let mut f=wizard.write();if f.page!=Page::Select || f.pasting_invite(){return;}f.invalidate();
                         let text=e.value();
                         let pin=text.trim();
                         if pin.len()<=64 && pin.bytes().all(|b|b.is_ascii_hexdigit()) {f.pin=pin.to_owned();}
                         else {f.pin.clear();f.error=Some("Здесь нужен только идентификатор SHA-256.");}}}
             }
             span{class:"caption25","Проверка читает только локальный файл профиля и не обращается к серверу."}
-        }else{
+        }else if w.page==Page::Review{
             div{class:"stack25 summary25",span{class:"caption25","Адрес из проверенного профиля"} span{id:"profile-address","{w.endpoint}"}}
             if w.receipt.is_some() {
                 span{class:"caption25","Проверьте адрес VPS. На экране входа вставьте код владельца. Чтобы сохранить коды или скопировать их снова, нажмите «Назад» сейчас."}
@@ -868,7 +920,7 @@ mod tests {
                 Ok(self.0.clone())
             }
         }
-        if selector == "#profile-pin" {
+        if matches!(selector, "#profile-pin" | "#invite-field" | "#import-pass") {
             TEST_CLIP.with(|c| *c.borrow_mut() = Some(text.to_owned()));
         }
         doc.inner.set_shell_provider(std::sync::Arc::new(Text(text.to_owned())));
@@ -1370,6 +1422,7 @@ mod tests {
             click(&mut doc, "#join-invite");
             click(&mut doc, "#import-pass");
             pos(&doc, "#setup-error");
+            click(&mut doc, "#toggle-local");
             pos(&doc, "#profile-pin");
             assert!(!visible_text(&doc, ".box25").contains("fixture-"));
             assert!(TEST_CLIP.with(|c| c.borrow().as_deref() == Some("fixture-owner-only")));
@@ -1419,6 +1472,86 @@ mod tests {
         assert!(w.page == Page::Trust && w.report.is_none() && w.error.is_none());
     }
     #[tokio::test(flavor = "current_thread")]
+    async fn guest27_invitation_first_and_local_disclosure() {
+        for size in [(760, 540), (900, 560), (1280, 800)] {
+            let mut doc = open(size);
+            click(&mut doc, "#join-invite");
+            assert!(doc.inner.query_selector("#profile-pin").unwrap().is_none());
+            assert!(!visible_text(&doc, ".box25").contains("SHA-256"));
+            assert_eq!(visible_text(&doc, "#setup-next"), "Продолжить");
+            click(&mut doc, "#setup-next");
+            pos(&doc, "#setup-error");
+            paste(&mut doc, "#invite-field", "VK3.fixture-private");
+            pos(&doc, "#setup-error");
+            assert!(!visible_text(&doc, ".box25").contains("fixture-private"));
+            click(&mut doc, "#toggle-local");
+            pos(&doc, "#profile-pin");
+            assert!(doc.inner.query_selector("#import-pass").unwrap().is_none());
+            click(&mut doc, "#toggle-local");
+            pos(&doc, "#import-pass");
+            assert!(doc.inner.query_selector("#profile-pin").unwrap().is_none());
+            assert!(doc.inner.query_selector("#setup-error").unwrap().is_none());
+            click(&mut doc, "#setup-back");
+            pos(&doc, "#join-invite");
+        }
+    }
+    #[tokio::test(flavor = "current_thread")]
+    async fn edition27_client_explains_owner_package_before_ssh() {
+        fn seeded(owner: bool) -> Element {
+            let state = use_signal(|| Wizard { has_package: owner, ..Wizard::new() });
+            screen(state)
+        }
+        let mut owner = build((900, 560), VirtualDom::new_with_props(seeded, true));
+        assert!(!visible_text(&owner, "#create-server").contains("Owner"));
+        click(&mut owner, "#create-server");
+        pos(&owner, "#vps-host");
+        assert!(owner.inner.query_selector("#package-note").unwrap().is_none());
+        let mut doc = build((900, 560), VirtualDom::new_with_props(seeded, false));
+        assert!(visible_text(&doc, "#create-server").contains("Owner"));
+        click(&mut doc, "#create-server");
+        assert!(visible_text(&doc, "#package-note").contains("только проверка"));
+        pos(&doc, "#vps-host");
+        assert!(doc.inner.query_selector("#install-vps").unwrap().is_none());
+    }
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "tools/test_profiles.py: generated invitation on stdin, disposable profile only"]
+    async fn guest27_public_profile_only_after_continue() {
+        use std::io::Read;
+        let mut code = String::new();
+        std::io::stdin().take(16384).read_to_string(&mut code).unwrap();
+        let pin = std::env::var("VK_FIXTURE_PIN").unwrap();
+        assert!(pin.len() == 64 && pin.bytes().all(|b| b.is_ascii_hexdigit()));
+        let path = std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap())
+            .join("VorkiriServers")
+            .join(format!("{pin}.json"));
+        assert!(!path.exists() && server_profile::id().is_none());
+        let mut doc = open((900, 560));
+        click(&mut doc, "#join-invite");
+        paste(&mut doc, "#import-pass", &code);
+        assert!(visible_text(&doc, "#invite-field").contains("Приглашение вставлено"));
+        assert!(!visible_text(&doc, ".box25").contains("VK3."));
+        assert!(doc.inner.query_selector("input").unwrap().is_none());
+        paste(&mut doc, "#import-pass", "invalid");
+        pos(&doc, "#setup-error");
+        click(&mut doc, "#setup-next");
+        assert!(!path.exists());
+        TEST_CLIP.with(|c| *c.borrow_mut() = Some(code));
+        click(&mut doc, "#import-pass");
+        assert!(visible_text(&doc, "#invite-field").contains("Приглашение вставлено"));
+        assert!(!path.exists());
+        TEST_CLIP.with(|c| *c.borrow_mut() = None);
+        click(&mut doc, "#setup-next");
+        assert!(path.is_file() && server_profile::id().is_none());
+        assert_eq!(visible_text(&doc, "#profile-address"), "https://192.0.2.1:18443");
+        click(&mut doc, "#setup-back");
+        assert!(!visible_text(&doc, "#invite-field").contains("Приглашение вставлено"));
+        click(&mut doc, "#toggle-local");
+        paste(&mut doc, "#profile-pin", &pin);
+        click(&mut doc, "#setup-next");
+        pos(&doc, "#profile-address");
+        assert!(server_profile::id().is_none());
+    }
+    #[tokio::test(flavor = "current_thread")]
     async fn server25_native_first_run() {
         for size in [(900, 560), (1280, 800)] {
             let mut doc = open(size);
@@ -1437,6 +1570,8 @@ mod tests {
             key(&mut doc, "#vps-host", Key::Escape, Code::Escape);
             click(&mut doc, "#join-invite");
             pos(&doc, "#invite-guide");
+            pos(&doc, "#import-pass");
+            click(&mut doc, "#toggle-local");
             pos(&doc, "#profile-pin");
             assert!(doc.inner.query_selector("#vps-host").unwrap().is_none());
             click(&mut doc, "#setup-back");

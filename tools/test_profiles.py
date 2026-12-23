@@ -8,8 +8,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID as Usage
 
 
-def issue(name, ca=None, usage=None):
-    key = ec.generate_private_key(ec.SECP256R1())
+def issue(name, ca=None, usage=None, key=None):
+    key = key or ec.generate_private_key(ec.SECP256R1())
     now = datetime.datetime.now(datetime.timezone.utc)
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
     builder = (x509.CertificateBuilder().subject_name(subject).public_key(key.public_key())
@@ -66,7 +66,35 @@ def home(root, label, hits):
             worker.join(3)
 
 
+def check_invitation(desktop):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    def encoded(data):
+        return base64.urlsafe_b64encode(data).rstrip(b'=')
+
+    ca = issue('fixture')
+    friend, key = issue('Friend', ca, Usage.CLIENT_AUTH, Ed25519PrivateKey.generate())
+    data = json.dumps(dict(endpoint='https://192.0.2.1:18443', roots=[cert(ca)],
+                           host=cert(issue('Host', ca, Usage.CLIENT_AUTH)), friend=cert((friend, key)))).encode()
+    pin = hashlib.sha256(data).hexdigest()
+    material = key.private_bytes(ser.Encoding.DER, ser.PrivateFormat.PKCS8, ser.NoEncryption())
+    invitation = b'VK3.' + encoded(data) + b'.VK1.Friend.' + encoded(material) + b'.' + encoded(os.urandom(27))
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, APPDATA=tmp, LOCALAPPDATA=tmp, VK_FIXTURE_PIN=pin)
+        env.pop('VORKIRI_SERVER', None)
+        test = 'ui::server_setup::tests::guest27_public_profile_only_after_continue'
+        result = subprocess.run([desktop, '--ignored', '--exact', test, '--test-threads=1'], env=env,
+                                input=invitation, capture_output=True, timeout=30)
+        if result.returncode or b'1 passed' not in result.stdout:
+            raise RuntimeError(f'{test}: failed or did not run (exit {result.returncode})')
+        folder = pathlib.Path(tmp) / 'VorkiriServers'
+        profile = folder / (pin + '.json')
+        assert list(folder.iterdir()) == [profile] and profile.read_bytes() == data
+        print('Invitation: paste, invalid replacement, continue, public bytes only, back and local profile OK')
+
+
 def check(core, desktop):
+    check_invitation(desktop)
     hits = []
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         root = pathlib.Path(tmp) / 'VorkiriServers'

@@ -332,7 +332,21 @@ pub(crate) fn pass_for<'a>(input: &'a str, expected: Option<&str>) -> Result<&'a
     }
     Ok(code)
 }
+// Keep only the public bundle between paste and confirmation. No credentials in UI state.
+pub(crate) struct PendingProfile {
+    bytes: Vec<u8>,
+    endpoint: String,
+}
+impl PendingProfile {
+    pub(crate) fn save(&self) -> Result<String, &'static str> {
+        save_public(&self.bytes, &self.endpoint)
+    }
+}
+#[cfg(test)]
 pub(crate) fn import_pass(input: &str) -> Result<String, &'static str> {
+    prepare_pass(input)?.save()
+}
+pub(crate) fn prepare_pass(input: &str) -> Result<PendingProfile, &'static str> {
     let (bytes, code) = split_pass(input)?;
     let bundle: Bundle = object(&bytes, MAX_PUBLIC)?;
     let endpoint =
@@ -359,7 +373,7 @@ pub(crate) fn import_pass(input: &str) -> Result<String, &'static str> {
         roots.add(rustls::pki_types::CertificateDer::from(cert)).map_err(|_| CERT)?;
     }
     let _ = client(&bundle.roots[0], leaf, &identity.key)?;
-    save_public(&bytes, &bundle.endpoint)
+    Ok(PendingProfile { bytes, endpoint: bundle.endpoint })
 }
 fn save_public(bytes: &[u8], endpoint: &str) -> Result<String, &'static str> {
     let root = PathBuf::from(std::env::var_os("APPDATA").ok_or(SAVE)?);
