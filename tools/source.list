@@ -3,8 +3,14 @@ source .gitattributes
 source .gitignore
 source Cargo.lock
 source Cargo.toml
+source CHANGELOG.md
+source CONTRIBUTING.md
+source FAQ.md
+source GUEST.md
 source LICENSE
 source NOTICE.md
+source OWNER.md
+source README.en.md
 source README.md
 source SECURITY.md
 source UPSTREAM.md
@@ -388,6 +394,8 @@ source rustfmt.toml
 source tests/lab/ice18c/ice18c.patch
 source tests/lab/ice18e/remove-track.patch
 source tests/lab/server-setup/README.md
+source tests/lab/server-setup/restore_check.py
+source tests/lab/server-setup/test_cleanup.py
 source tools/check_source.py
 source tools/import_server.py
 source tools/lite/README.md

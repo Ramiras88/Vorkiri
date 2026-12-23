@@ -1,0 +1,66 @@
+# Vorkiri
+
+[Русский](README.md) · [Owner guide](OWNER.md) · [Friend guide](GUEST.md) · [FAQ](FAQ.md)
+
+Vorkiri is a self-hosted Windows chat and calling app for friends. You rent a virtual private server (VPS) and set it up from the Windows client. You and a friend can then talk in voice rooms, share a screen, send messages and exchange files. Your friend only needs the client and a personal invitation, not access to the VPS.
+
+**Pre-release source code.** This repository does not include a Windows installer or the server image archive. The experimental wizard requires a compatible Windows x64 client and a matching `vorkiri-server.tar.gz` next to the executable. Building the client alone does not produce that archive. Use a new, dedicated VPS only. A normal installation is permanent, not a trial or an upgrade.
+
+## Set up a server from Windows
+
+The setup wizard uses Russian labels. If you already have a Friend invitation, skip to [Join a friend](#join-a-friend).
+
+Before you start, check the following:
+
+- **Windows:** OpenSSH Client and direct access to the VPS. The usual sign-in method is `root` with the default `id_ed25519` key, usable without a passphrase prompt. The wizard does not use your SSH agent or SSH configuration.
+- **VPS:** Ubuntu 24.04 x64 with a public IPv4 address, provider console access, systemd, Python 3 and `python3-cryptography`. Use an empty, running Docker engine with Compose v2, or a clean system where you separately authorize installation of the Ubuntu Docker and Compose packages. That option needs access to Ubuntu package repositories.
+- **Capacity:** At least one vCPU and 4096 MiB free on the filesystems holding `/opt` and `/var/lib/docker`. Leave extra space for files and backups. The wizard checks both total RAM and currently available RAM (`MemAvailable`).
+- **Connectivity:** Keep the SSH port accessible to you. The Vorkiri gateway needs TCP 18443. LiveKit needs TCP 7881 and UDP 7882. These ports must be free on the VPS and allowed by your provider's firewall. The wizard checks local port use, not external reachability.
+
+| Plan | Total RAM (MiB) | Available RAM (MiB) |
+| --- | ---: | ---: |
+| Lite | 896 | 544 |
+| Standard | 1408 | 1216 |
+
+These are planning thresholds, not performance guarantees. The wizard tries Standard first, then Lite. If neither fits, it blocks installation.
+
+1. In the **provider's console**, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. Copy only the `SHA256:…` fingerprint of the VPS host key. This is not your personal SSH key.
+2. Select **«Создать свой сервер»** (Create your own server). Enter a name, public IPv4 address and SSH port. Choose **«Ключ SSH»** (SSH key), then **«Далее»** (Next). Paste the fingerprint and click **«Далее»** again. This checks the format only.
+3. Click **«Проверить VPS»** (Check VPS). The wizard compares the host key before authentication and inspects the server without installing anything. If the key differs, stop and verify it independently with the provider.
+4. Open **«План установки»** (Installation plan). Review the address, resources and ports. If Docker is absent, package installation requires separate consent. Only if you agree, select **«Подтверждаю установку и публикацию трёх портов»** (Confirm installation and exposure of three ports), then click **«Установить на VPS»** (Install on VPS). Keep the client open.
+
+Installation requires `root` over IPv4. The **«С sudo»** option does not verify elevated privileges. If using **«Пароль root»** instead of a key, enter the password only in the separate Windows OpenSSH window. Cancel if no prompt appears. Vorkiri does not change the root password.
+
+The wizard rechecks the VPS and verifies the archive on both machines. It creates the project in `/opt/vorkiri`, sets up two accounts and checks the first local backup before publishing the ports. Docker creates networks and port mappings. PostgreSQL and the application API stay internal. The client checks both accounts over mutual TLS (mTLS) and verifies shared channels. The wizard does not change the provider firewall, host SSH or host nginx settings.
+
+## Save both codes before signing in
+
+On **«Сервер готов»** (Server ready), save each code separately in a password manager. These are **reusable credentials for two different accounts**, not one-time links. The copy buttons disappear when you proceed to sign-in. Each copy replaces the previous clipboard contents. Check the success message and watch for clipboard history or sync.
+
+1. **«Скопировать приглашение для друга»** copies the Friend invitation. Send only this code, privately, to one person. Anyone reusing it signs in to the same account.
+2. **«Скопировать код владельца»** copies your Host code. Keep it private. Copy it last for your own sign-in.
+3. Select **«Войти как владелец»** (Sign in as owner), check the address, then choose **«К вводу кода»** (Enter code). Paste the Host code into **«Код доступа»** (Access code) and click **«Войти»** (Sign in).
+
+## Join a friend
+
+1. Copy the complete Friend invitation from the owner. In the Windows client, select **«Присоединиться по приглашению»** (Join by invitation), then **«Вставить приглашение из буфера»** (Paste invitation from clipboard). Do not paste it into the profile ID field. No terminal or separate profile import is needed for this invitation.
+2. The wizard saves the public server profile locally and shows its address. Confirm the address and port with the owner through another trusted channel. If they differ, click **«Назад»** (Back) and stop.
+3. Click **«К вводу кода»**, paste **the same Friend invitation again** at sign-in and click **«Войти»**. The first paste imports the profile; the second signs you in. This flow skips automatic sign-in to a previously saved account.
+
+To reopen a profile already on this PC, choose **«Подключить существующий сервер»** (Connect to an existing server), enter its 64-character hexadecimal profile ID, click **«Проверить профиль»** (Check profile), verify the address and select **«Открыть сервер»** (Open server). A profile ID is not a sign-in code. To switch servers, fully quit Vorkiri from the system tray and reopen it. Settings and history do not migrate automatically.
+
+## Network and beta limits
+
+The client connects directly by default. To use an existing SOCKS5 proxy for Vorkiri only, open **«Сеть»** (Network) at sign-in or in settings. Enter the IP, port and any required credentials, test and save, then quit from the tray and restart. A failed proxy does not trigger a direct fallback. Calls over SOCKS5 require a build with `ice-tcp`. The VPS wizard always uses direct SSH and mTLS connections, regardless of this setting.
+
+- **After setup:** Test messages, a file and two-way audio on separate PCs. A successful connection check or a visible voice room does not prove that either person can hear the other.
+- **Backups:** A permanent installation schedules daily local database and attachment backups with `vorkiri-backup.timer`. Check that new backups appear. Keep protected off-server copies and preserve certificates and personal keys separately. Verifying a backup is not a restore test.
+- **Interrupted installation:** Do not immediately retry. Check `stages.log` and the `committed` marker in `/opt/vorkiri` via the provider console. Never remove the marker to force a reinstall. Ubuntu packages can remain after a failure.
+
+The documented temporary VPS test covered Lite with Docker already installed and root SSH key access. It exercised both accounts, local backups and rollback. In a separate clean Ubuntu 24.04 VM, the setup protocol installed Docker and Compose, deployed Standard and verified both roles over mTLS before and after reboot. An accelerated timer created a second backup. A separate PostgreSQL restore matched ten tables and a test attachment. This does not verify Internet access, password login, a full daily cycle, readable client history or a two-PC call. See the [acceptance checklist](tests/lab/server-setup/README.md).
+
+## Source and development
+
+The [Windows client](apps/desktop), [client core](crates/sivryn-client-core), [server](crates/sivryn-server) and [setup scripts](packaging/server-setup) are separate components. Running the API alone does not provide a private server. A developer build needs Rust MSVC x64, MSVC Build Tools, Windows SDK, CMake, Ninja, Git Bash, the locked dependencies, compatible native libwebrtc and DeepFilterNet data. See the [Russian build instructions](README.md#сборка-для-разработчика) and [contributing guide](CONTRIBUTING.md). Some opt-in tests deploy services and expose ports. Never run all ignored tests together.
+
+Vorkiri is an unofficial fork of Sivryn. The original project is the work of The Sivryn Contributors. Vorkiri is licensed under [GNU AGPL-3.0-or-later](LICENSE), without warranty. See [credits and component notices](NOTICE.md) and [security guidance](SECURITY.md). The [original Sivryn README](UPSTREAM.md) describes the upstream project, not Vorkiri setup.

@@ -12,6 +12,12 @@
 !/UPSTREAM.md
 !/NOTICE.md
 !/SECURITY.md
+!/CHANGELOG.md
+!/CONTRIBUTING.md
+!/FAQ.md
+!/GUEST.md
+!/OWNER.md
+!/README.en.md
 !/tools/*.py
 !/tools/source.list
 !/packaging/server-setup/compose.yaml
@@ -61,6 +67,8 @@
 !/docs/*.md
 !/tests/lab/**/*.patch
 !/tests/lab/server-setup/README.md
+!/tests/lab/server-setup/restore_check.py
+!/tests/lab/server-setup/test_cleanup.py
 # Never unignore these via the extension rules above.
 **/target/
 **/node_modules/
