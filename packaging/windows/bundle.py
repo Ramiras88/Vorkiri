@@ -63,9 +63,9 @@ def parse(data, *, owner=False):
     return pins
 
 
-def previous(data, expected):
+def previous(data, expected, *, owner=False):
     require(sha(data) == expected, 'previous release manifest changed')
-    return parse(data)
+    return parse(data, owner=owner)
 
 
 def rule(releases):
@@ -145,10 +145,18 @@ def build_payload(files, exe, rows, edition, server_path, old):
     return payload, releases
 
 
-def render(files, version, edition, releases):
+def render(files, version, edition, releases, old_owner=None):
     names = OWNER_FILES if edition == 'owner' else FILES
     require(edition in ('client', 'owner') and releases and tuple(releases[0]) == names
             and all(SERVER not in pins for pins in releases[1:]), 'wrong payload for edition')
+    if old_owner is not None:
+        require(edition == 'owner' and len(releases) == 3, 'previous Owner requires previous Client')
+        old_client = releases[-1]
+        require(set(old_owner) == set(OWNER_FILES) and set(old_client) == set(FILES)
+                and old_owner['NOTICE.txt'] != old_client['NOTICE.txt']
+                and all(old_owner[k] == old_client[k] for k in FILES if k != 'NOTICE.txt'),
+                'previous Owner does not match previous Client')
+        releases = [*releases, old_owner]
     lines = []
     for i, name in enumerate(names):
         dest = PureWindowsPath('{app}', name)
@@ -177,9 +185,13 @@ def package(a):
     if a.previous:
         path, digest = a.previous
         old = previous(Path(path).read_bytes(), digest)
+    old_owner = None
+    if a.previous_owner:
+        path, digest = a.previous_owner
+        old_owner = previous(Path(path).read_bytes(), digest, owner=True)
     payload, releases = build_payload(files, client(a.exe, a.sha256, version), rows, a.edition, a.server_archive, old)
     pins = releases[0]
-    text = render(files, version, a.edition, releases)
+    text = render(files, version, a.edition, releases, old_owner)
     require(a.iscc.name.lower() == 'iscc.exe' and sha(a.iscc.read_bytes()) == a.compiler_sha256, 'compiler digest')
     a.work.mkdir(parents=True, exist_ok=False)
     stage = a.work.resolve()
@@ -227,7 +239,11 @@ def arguments(argv=None):
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument('--previous', nargs=2, metavar=('MANIFEST', 'SHA256'))
     mode.add_argument('--fresh-only', action='store_true')
+    p.add_argument('--previous-owner', nargs=2, metavar=('MANIFEST', 'SHA256'),
+                   help='also accept the matching previous Owner (requires --edition owner and --previous)')
     args = p.parse_args(argv)
+    if args.previous_owner and (args.edition != 'owner' or not args.previous):
+        p.error('--previous-owner requires --edition owner and --previous')
     if (args.edition == 'owner') != (args.server_archive is not None):
         p.error('--server-archive is required for owner and forbidden for client')
     return args

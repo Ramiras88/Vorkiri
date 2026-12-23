@@ -40,7 +40,12 @@ class BundleTest(unittest.TestCase):
         for mode in modes:
             self.assertIsNone(b.arguments(base + mode + client).server_archive)
             self.assertEqual(b.arguments(base + mode + owner + archive).server_archive, Path(archive[1]))
-        for args in [[], client, client + modes[0] + modes[1], modes[0], modes[0] + owner,
+        extra = ['--previous-owner', 'old-owner', 'e' * 64]
+        paired = b.arguments(base + owner + archive + modes[1] + extra)
+        self.assertEqual(paired.previous, modes[1][1:])
+        self.assertEqual(paired.previous_owner, extra[1:])
+        for args in [owner + archive + extra, owner + archive + modes[0] + extra, client + modes[1] + extra,
+                     [], client, client + modes[0] + modes[1], modes[0], modes[0] + owner,
                      modes[0] + client + archive, modes[0] + ['--edition', 'other']]:
             with self.subTest(args=args), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                 b.arguments(base + args)
@@ -73,6 +78,16 @@ class BundleTest(unittest.TestCase):
         self.assertEqual(b.previous(data, b.sha(data)), self.old)
         with self.assertRaises(ValueError):
             b.previous(data + b'\n', b.sha(data))
+
+    def test_previous_owner_pin(self):
+        owner = {**self.old, 'NOTICE.txt': b.sha(b'old owner'), SERVER: b.sha(b'archive')}
+        data = b.manifest(owner)
+        self.assertEqual(b.previous(data, b.sha(data), owner=True), owner)
+        with self.assertRaises(ValueError):
+            b.previous(data + b'\n', b.sha(data), owner=True)
+        plain = b.manifest(self.old)
+        with self.assertRaises(ValueError):
+            b.previous(plain, b.sha(plain), owner=True)
 
     def test_approved_releases_are_whole_sets(self):
         rule = b.rule([self.old, self.new])
@@ -131,6 +146,34 @@ class BundleTest(unittest.TestCase):
                 self.assertFalse(accepts(b.rule(releases), stripped))
             with self.assertRaises(ValueError):
                 b.build_payload(*common, 'client', None, stripped)
+
+    def test_previous_owner_upgrade_matrix(self):
+        files = {'packaging/windows/Vorkiri.iss': b'@EDITION@ @VERSION@ @FILES@\nResult := @ACCEPT@'}
+        archive = b.sha(b'unchanged archive')
+        owner = {**self.new, 'NOTICE.txt': b.sha(b'owner'), SERVER: archive}
+        old_owner = {**self.old, 'NOTICE.txt': owner['NOTICE.txt'], SERVER: archive}
+        releases = [owner, self.new, self.old]
+        client = b.render(files, '0.1.0.28', 'client', releases[1:])
+        unpaired = b.render(files, '0.1.0.28', 'owner', releases)
+        paired = b.render(files, '0.1.0.28', 'owner', releases, old_owner)
+        for script, allowed in [(client, False), (unpaired, False), (paired, True)]:
+            rule = script.split('Result := ')[1]
+            self.assertTrue(accepts(rule, self.old))
+            self.assertEqual(accepts(rule, old_owner), allowed)
+            self.assertFalse(accepts(rule, {**self.old, SERVER: archive}))
+            for name in old_owner:
+                with self.subTest(name=name):
+                    self.assertFalse(accepts(rule, {k: v for k, v in old_owner.items() if k != name}))
+                    self.assertFalse(accepts(rule, {**old_owner, name: b.sha(b'changed')}))
+                    if old_owner[name] != owner[name]:
+                        self.assertFalse(accepts(rule, {**old_owner, name: owner[name]}))
+        for edition, base in [('client', releases[1:]), ('owner', releases[:2])]:
+            with self.assertRaises(ValueError):
+                b.render(files, '0.1.0.28', edition, base, old_owner)
+        for bad in [{**self.old, SERVER: archive}, {**old_owner, 'Source.zip': self.new['Source.zip']},
+                    {k: v for k, v in old_owner.items() if k != SERVER}]:
+            with self.assertRaises(ValueError):
+                b.render(files, '0.1.0.28', 'owner', releases, bad)
 
     def test_render_uses_frozen_script_and_both_releases(self):
         files = {'packaging/windows/Vorkiri.iss': b'frozen @EDITION@ @VERSION@ @FILES@ @ACCEPT@'}

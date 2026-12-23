@@ -255,11 +255,11 @@ impl Wizard {
 
 const CSS: &str = r#"
 .vk-setup {display:flex;align-items:center;justify-content:center;padding:16px;}
-.vk-setup .box25 {display:flex;flex-direction:column;flex:0 1 1010px;height:100%;max-height:636px;min-width:0;background:var(--bg-1);border:1px solid var(--border);border-radius:18px;overflow:hidden;}
+.vk-setup .box25 {display:flex;flex-direction:column;flex:0 1 1010px;max-height:100%;min-width:0;background:var(--bg-1);border:1px solid var(--border);border-radius:18px;overflow:hidden;}
 .vk-setup .line25 {display:flex;align-items:center;gap:12px;}
 .vk-setup .bar25 {padding:0 24px;flex:0 0 64px;border-bottom:1px solid var(--border);}
-.vk-setup .body25 {display:flex;flex:1 1 0;min-height:0;}
-.vk-setup .rail25 {display:flex;flex-direction:column;flex:0 0 235px;gap:8px;padding:22px 14px;background:#0e2040;border-right:1px solid var(--border);}
+.vk-setup .body25 {display:flex;flex:0 1 auto;min-height:0;}
+.vk-setup .rail25 {display:flex;flex-direction:column;flex:0 0 235px;gap:8px;padding:16px 14px;background:#0e2040;border-right:1px solid var(--border);}
 .vk-setup .step25 {height:46px;flex-shrink:0;color:var(--text-3);padding:0 10px;border-radius:10px;font-size:0.88rem;font-weight:600;}
 .vk-setup .step25.chosen {color:var(--accent-text);background:var(--accent-soft);}
 .vk-setup .number25 {display:flex;align-items:center;justify-content:center;border:1px solid var(--border-strong);border-radius:16px;width:28px;height:28px;}
@@ -267,7 +267,7 @@ const CSS: &str = r#"
 .vk-setup .caption25 {color:var(--text-3);font-size:0.85rem;line-height:1.35;}
 .vk-setup .pane25 {display:flex;flex-direction:column;flex:1 1 0;min-width:0;padding:20px 26px;gap:12px;overflow-y:auto;}
 .vk-setup .pane25 > * {flex-shrink:0;}
-.vk-setup .home25 {align-self:center;max-width:620px;width:100%;flex:0 1 auto;padding:32px;}
+.vk-setup .home25 {align-self:center;max-width:620px;width:100%;flex:0 1 auto;padding:16px 32px;}
 .vk-setup .option25 {height:70px;justify-content:flex-start;background:var(--bg-3);gap:15px;}
 .vk-setup .option25:hover {background:var(--bg-active);}
 .vk-setup .stack25 {display:flex;flex-direction:column;gap:5px;text-align:left;min-width:0;}
@@ -420,7 +420,7 @@ fn screen(mut wizard: Signal<Wizard>) -> Element {
             div{class:if page==Page::Home{"box25 home25"}else{"box25"},
                 div{class:"line25 bar25", Logo{size:35} span{class:"wordmark","Vorkiri"} span{class:"caption25","{title}"}}
                 if page==Page::Home {
-                    div{class:"pane25",style:"flex:0 1 auto;padding:32px 22px;gap:16px;",
+                    div{class:"pane25",style:"flex:0 1 auto;padding:16px 22px;gap:16px;",
                         h1{class:"h25","Как начнём?"}
                         button{id:"existing-server",class:"button option25",onclick:move |_|if wizard.peek().page==Page::Home {wizard.write().page=Page::Select;},
                             Svg{icon:Icon::LogIn,size:23}
@@ -443,7 +443,7 @@ fn screen(mut wizard: Signal<Wizard>) -> Element {
                                     div{class:"number25","{i + 1}"} span{"{label}"}
                                 }
                             }
-                            div{class:"caption25",style:"margin-top:auto;padding:8px;","{note}"}
+                            div{class:"caption25",style:"margin-top:auto;padding:8px 8px 0;","{note}"}
                         }
                         div{id:"setup-pane",class:"pane25",key:"{page_key}",
                             {match page {
@@ -1550,6 +1550,96 @@ mod tests {
         click(&mut doc, "#setup-next");
         pos(&doc, "#profile-address");
         assert!(server_profile::id().is_none());
+    }
+    #[tokio::test(flavor = "current_thread")]
+    async fn compact28_size_follows_content() {
+        fn bounds(doc: &DioxusDocument, selector: &str) -> (f32, f32) {
+            pos(doc, selector);
+            let node = doc.inner.get_node(doc.inner.query_selector(selector).unwrap().unwrap()).unwrap();
+            let y = node.absolute_position(0., 0.).y;
+            (y, y + node.final_layout.size.height)
+        }
+        for size in [(1280, 800), (900, 560), (760, 540), (1600, 1000)] {
+            let mut doc = open(size);
+            let (top, bottom) = bounds(&doc, ".box25");
+            let gap = bottom - bounds(&doc, "#join-invite").1;
+            println!("{size:?} home h={} bottom-gap={gap}", bottom - top);
+            assert!((12.0..=48.0).contains(&gap), "home gap {gap}");
+            for (route, last) in [
+                ("#join-invite", "#toggle-local"),
+                ("#existing-server", "#profile-pin"),
+                ("#create-server", "#sudo-key"),
+            ] {
+                click(&mut doc, route);
+                let (top, bottom) = bounds(&doc, ".box25");
+                let (foot, end) = bounds(&doc, ".foot25");
+                let gap = foot - bounds(&doc, last).1;
+                println!("{size:?} {route} h={} gap={gap}", bottom - top);
+                assert!(top >= 12. && bottom <= size.1 as f32 - 12. && (bottom - end).abs() <= 2.);
+                if size.0 >= 900 {
+                    assert!(pos(&doc, "#setup-steps").0 < pos(&doc, last).0);
+                }
+                let max_gap = match route {
+                    "#join-invite" => 56.,
+                    "#existing-server" => 108.,
+                    _ => 94.,
+                };
+                assert!((0.0..=max_gap).contains(&gap), "{route} gap={gap}");
+                assert!(bounds(&doc, "#setup-next").0 >= foot);
+                if route == "#join-invite" {
+                    click(&mut doc, "#toggle-local");
+                    assert!(bounds(&doc, "#profile-pin").1 <= bounds(&doc, ".foot25").0);
+                    click(&mut doc, "#toggle-local");
+                    assert_eq!(bounds(&doc, ".box25"), (top, bottom));
+                }
+                if route == "#create-server" {
+                    click(&mut doc, "#sudo-key");
+                    assert!(bounds(&doc, ".foot25").1 <= size.1 as f32);
+                    if size.1 >= 800 {
+                        assert!(bounds(&doc, "#sudo-name").1 <= bounds(&doc, ".foot25").0);
+                    }
+                }
+                click(&mut doc, "#setup-back");
+            }
+        }
+    }
+    #[tokio::test(flavor = "current_thread")]
+    async fn compact28_long_plan_scrolls_inside_fixed_controls() {
+        let mut doc = report_screen((900, 560), "961 600 6505 0 0 absent");
+        click(&mut doc, "#setup-next");
+        let back = pos(&doc, "#setup-back");
+        let steps = pos(&doc, "#setup-steps");
+        let pane = doc.inner.query_selector("#setup-pane").unwrap().unwrap();
+        pos(&doc, "#install-plan");
+        let last = doc
+            .inner
+            .get_node(pane)
+            .unwrap()
+            .children
+            .iter()
+            .copied()
+            .rev()
+            .find(|&id| doc.inner.get_node(id).unwrap().is_element())
+            .expect("last plan element");
+        let top = doc.inner.get_node(last).unwrap().absolute_position(0., 0.).y;
+        doc.inner.scroll_node_by(pane, 0., -2000.);
+        refresh(&mut doc);
+        let node = doc.inner.get_node(last).unwrap();
+        let y = node.absolute_position(0., 0.).y;
+        let footer = doc.inner.query_selector(".foot25").unwrap().unwrap();
+        println!(
+            "last plan element: top {top} -> {y}, bottom {}, footer {}",
+            y + node.final_layout.size.height,
+            doc.inner.get_node(footer).unwrap().absolute_position(0., 0.).y
+        );
+        assert!(
+            y < top
+                && y + node.final_layout.size.height <= doc.inner.get_node(footer).unwrap().absolute_position(0., 0.).y
+        );
+        assert_eq!(back, pos(&doc, "#setup-back"));
+        assert_eq!(steps, pos(&doc, "#setup-steps"));
+        click(&mut doc, "#setup-back");
+        assert!(pos(&doc, "#check-result").1 > pos(&doc, ".bar25").1);
     }
     #[tokio::test(flavor = "current_thread")]
     async fn server25_native_first_run() {
