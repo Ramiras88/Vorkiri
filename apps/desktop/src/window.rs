@@ -1,5 +1,74 @@
 //! Window chrome: the app icon and a title bar colored like the app.
 
+type Size = (u32, u32);
+
+pub fn launch_sizes(first_run: bool) -> (Size, Size) {
+    if first_run { ((652, 464), (440, 340)) } else { ((1280, 800), (900, 560)) }
+}
+
+/// CSS pixels. A short previous page may have constrained the new one:
+/// include its scrollable remainder, not just the visible part of the panel.
+pub fn entry_size(doc: &blitz_dom::BaseDocument) -> Option<Size> {
+    let find = |selector| doc.get_node(doc.query_selector(selector).ok()??);
+    if let Some(frame) = find(".box25") {
+        let home = find(".home25").is_some();
+        let pane = find(".pane25")?;
+        let mut extra = pane.final_layout.scroll_height().max(0.0);
+        for part in [Some(pane), find(".rail25")].into_iter().flatten() {
+            let layout = &part.final_layout;
+            if let Some(last) = part.children.iter().rev().filter_map(|&id| doc.get_node(id)).find(|n| n.is_element()) {
+                let bottom = last.final_layout.location.y + last.final_layout.size.height + layout.padding.bottom;
+                // The rail's last note has an automatic top margin and no scrollbar.
+                extra = extra.max(bottom - layout.size.height);
+            }
+        }
+        let height = (frame.final_layout.size.height + extra).ceil() as u32 + 32;
+        // Round up to avoid one-pixel resize loops at fractional display scales.
+        return Some((if home { 652 } else { 1042 }, height.next_multiple_of(16).clamp(352, 768)));
+    }
+    if find(".net-before").is_some() {
+        return Some((900, 600));
+    }
+    if let Some(login) = find(".login-card") {
+        let layout = &login.final_layout;
+        let height = layout.size.height + layout.scroll_height().max(0.0);
+        return Some((452, ((height / 0.88).ceil() as u32).clamp(340, 760)));
+    }
+    // Keep the current window while a saved session is being restored.
+    find(".app").map(|_| launch_sizes(false).0)
+}
+
+pub fn fit_first_run(window: &winit::window::Window, doc: &blitz_dom::BaseDocument) {
+    use std::cell::Cell;
+    use winit::dpi::LogicalSize;
+    // The single first-run window stops tracking layout as soon as chat opens.
+    thread_local! { static LAST: Cell<Option<Size>> = const { Cell::new(None) }; }
+    let (chat, minimum) = launch_sizes(false);
+    if LAST.get() == Some(chat) || window.is_minimized() == Some(true) {
+        return;
+    }
+    let Some(target) = entry_size(doc) else { return };
+    if LAST.get() == Some(target) {
+        return;
+    }
+    if target == chat {
+        window.set_min_inner_size(Some(LogicalSize::<u32>::from(minimum)));
+    }
+    if window.is_maximized() || window.fullscreen().is_some() {
+        if target == chat {
+            LAST.set(Some(chat));
+        }
+        return;
+    }
+    LAST.set(Some(target));
+    let size = LogicalSize::<u32>::from(target).to_physical::<u32>(window.scale_factor());
+    #[cfg(windows)]
+    if imp::fit_to_work_area(window, size) {
+        return;
+    }
+    let _ = window.request_inner_size(size);
+}
+
 /// The Sivryn mark for the title bar and taskbar (64×64 RGBA).
 pub fn icon() -> Option<winit::window::Icon> {
     winit::window::Icon::from_rgba(include_bytes!("../assets/icons/icon-64.rgba").to_vec(), 64, 64).ok()
@@ -80,6 +149,46 @@ mod imp {
     use windows::core::BOOL;
 
     /// 0x00BBGGRR from a #RRGGBB value.
+    /// Resize only the registered HWND, preserving its center where possible.
+    /// Work-area coordinates can be negative on a secondary display.
+    pub fn fit_to_work_area(window: &winit::window::Window, size: winit::dpi::PhysicalSize<u32>) -> bool {
+        use windows::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Ok(handle) = window.window_handle() else { return false };
+        let RawWindowHandle::Win32(raw) = handle.as_raw() else { return false };
+        let hwnd = HWND(raw.hwnd.get() as _);
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let mut outer = RECT::default();
+        let mut client = RECT::default();
+        // SAFETY: the live winit window owns this HWND; all rectangles are local outputs.
+        unsafe {
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if !GetMonitorInfoW(monitor, &mut info).as_bool()
+                || GetWindowRect(hwnd, &mut outer).is_err()
+                || GetClientRect(hwnd, &mut client).is_err()
+            {
+                return false;
+            }
+            let work = info.rcWork;
+            let ow = outer.right - outer.left;
+            let oh = outer.bottom - outer.top;
+            let width = (size.width as i32 + ow - client.right).min(work.right - work.left);
+            let height = (size.height as i32 + oh - client.bottom).min(work.bottom - work.top);
+            if width <= 0 || height <= 0 {
+                return false;
+            }
+            let x = (outer.left + (ow - width) / 2).clamp(work.left, work.right - width);
+            let y = (outer.top + (oh - height) / 2).clamp(work.top, work.bottom - height);
+            if (x, y, width, height) == (outer.left, outer.top, ow, oh) {
+                return true;
+            }
+            SetWindowPos(hwnd, None, x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER).is_ok()
+        }
+    }
+
     fn colorref(rgb: u32) -> COLORREF {
         COLORREF(((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 0xff))
     }

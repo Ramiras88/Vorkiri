@@ -99,6 +99,9 @@ upstream https://github.com/dioxuslabs/blitz, licensed MIT OR Apache-2.0. Search
 
 ## blitz-shell 0.2.3
 
+- Vorkiri: `src/window_control.rs` and `src/window.rs` notify an optional host callback
+  after layout on resume and redraw. The desktop app uses this to fit the first-run window.
+
 - `src/file_drop.rs`, `src/window.rs`: files dragged onto the window are forwarded to a
   handler the app installs (`blitz_shell::file_drop::set_handler`); Blitz ignored them.
 - `src/scrolling.rs`, `src/window.rs`: browser-like wheel scrolling (100 px per notch, eased

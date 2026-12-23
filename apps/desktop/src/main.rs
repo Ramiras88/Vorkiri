@@ -74,12 +74,16 @@ fn main() {
     ui::register_fonts();
 
     let hidden = false;
+    let (initial, minimum) = window::launch_sizes(first_run);
+    if first_run {
+        blitz_shell::window_control::set_layout_handler(window::fit_first_run);
+    }
     let window = WindowAttributes::default()
         .with_visible(!hidden)
         .with_title(concat!("Vorkiri · ", env!("VORKIRI_BUILD"), " · Ночная линия"))
         .with_window_icon(window::icon())
-        .with_inner_size(LogicalSize::new(1280.0, 800.0))
-        .with_min_inner_size(LogicalSize::new(900.0, 560.0));
+        .with_inner_size(LogicalSize::<u32>::from(initial))
+        .with_min_inner_size(LogicalSize::<u32>::from(minimum));
 
     // dioxus-native runs a tokio runtime on the UI thread, so network futures
     // can be awaited directly from components.

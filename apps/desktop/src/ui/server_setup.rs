@@ -1551,6 +1551,65 @@ mod tests {
         pos(&doc, "#profile-address");
         assert!(server_profile::id().is_none());
     }
+    // Model the resize event returned by the OS, not a crop of the panel.
+    fn fit_entry(doc: &mut DioxusDocument) -> (u32, u32) {
+        for _ in 0..5 {
+            let size = crate::window::entry_size(&doc.inner).unwrap();
+            let mut viewport = doc.inner.get_viewport();
+            if viewport.window_size == size {
+                return size;
+            }
+            viewport.window_size = size;
+            doc.inner.set_viewport(viewport);
+            refresh(doc);
+        }
+        panic!("window size did not settle");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn compact29_whole_window_follows_each_route() {
+        fn check(doc: &mut DioxusDocument, label: &str) -> (u32, u32) {
+            let (w, h) = fit_entry(doc);
+            let node = doc.inner.get_node(doc.inner.query_selector(".box25").unwrap().unwrap()).unwrap();
+            let origin = node.absolute_position(0., 0.);
+            let size = node.final_layout.size;
+            let edges = [origin.x, origin.y, w as f32 - origin.x - size.width, h as f32 - origin.y - size.height];
+            println!("{label}: {w}x{h}, edges {edges:?}");
+            assert!(edges.into_iter().all(|edge| (12.0..=24.0).contains(&edge)), "{edges:?}");
+            if let Some(id) = doc.inner.query_selector("#setup-pane").unwrap() {
+                let pane = doc.inner.get_node(id).unwrap();
+                assert!(pane.final_layout.scroll_height() <= 2., "clipped: {label}");
+                pos(doc, "#setup-back");
+                pos(doc, "#setup-next");
+                pos(doc, "#setup-steps");
+            }
+            (w, h)
+        }
+        let mut doc = open((1280, 800));
+        let home = check(&mut doc, "home");
+        assert!(home.0 < 700 && home.1 < 480);
+        for id in ["#existing-server", "#join-invite", "#create-server"] {
+            click(&mut doc, id);
+            let size = check(&mut doc, id);
+            assert!(size.0 > home.0);
+            if id == "#join-invite" {
+                click(&mut doc, "#toggle-local");
+                check(&mut doc, "local");
+                pos(&doc, "#profile-pin");
+                click(&mut doc, "#toggle-local");
+                assert_eq!(check(&mut doc, id), size);
+            } else if id == "#create-server" {
+                click(&mut doc, "#sudo-key");
+                assert!(check(&mut doc, "sudo").1 > size.1);
+                pos(&doc, "#sudo-name");
+                click(&mut doc, "#root-key");
+                assert_eq!(check(&mut doc, id), size);
+            }
+            click(&mut doc, "#setup-back");
+            assert_eq!(check(&mut doc, "home"), home);
+        }
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn compact28_size_follows_content() {
         fn bounds(doc: &DioxusDocument, selector: &str) -> (f32, f32) {

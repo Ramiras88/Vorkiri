@@ -13,6 +13,21 @@ use winit::window::Window;
 
 static WINDOWS: Mutex<Vec<Arc<Window>>> = Mutex::new(Vec::new());
 
+// Sivryn patch: one optional post-layout callback, after presenting the frame.
+// Layout and native size policy belong to the embedding app.
+type LayoutHandler = fn(&Window, &blitz_dom::BaseDocument);
+static LAYOUT: OnceLock<LayoutHandler> = OnceLock::new();
+
+pub fn set_layout_handler(handler: LayoutHandler) {
+    let _ = LAYOUT.set(handler);
+}
+
+pub(crate) fn laid_out(window: &Window, doc: &blitz_dom::BaseDocument) {
+    if let Some(handler) = LAYOUT.get() {
+        handler(window, doc);
+    }
+}
+
 type CloseHandler = Box<dyn Fn() -> bool + Send + Sync>;
 static CLOSE: OnceLock<CloseHandler> = OnceLock::new();
 

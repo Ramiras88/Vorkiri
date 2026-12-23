@@ -189,6 +189,8 @@ impl<Rend: WindowRenderer> View<Rend> {
         // Render
         self.renderer
             .render(|scene| paint_scene(scene, &self.doc, scale, width, height));
+        // Sivryn patch: resize only after presenting the current surface.
+        crate::window_control::laid_out(&self.window, &self.doc);
 
         // Set waker
         self.waker = Some(create_waker(&self.event_loop_proxy, self.window_id()));
@@ -318,6 +320,8 @@ impl<Rend: WindowRenderer> View<Rend> {
         let scale = self.doc.viewport().scale_f64();
         self.renderer
             .render(|scene| paint_scene(scene, &self.doc, scale, width, height));
+        // Sivryn patch: resize only after presenting the current surface.
+        crate::window_control::laid_out(&self.window, &self.doc);
 
         if self.is_visible && (self.doc.is_animating() || scrolling) {
             self.request_redraw();
