@@ -1,0 +1,46 @@
+diff --git a/include/livekit/peer_connection.h b/include/livekit/peer_connection.h
+--- a/include/livekit/peer_connection.h
++++ b/include/livekit/peer_connection.h
+@@ -96,5 +96,5 @@
+       const rust::Vec<rust::String>& stream_ids) const;
+ 
+-  void remove_track(std::shared_ptr<RtpSender> sender) const;
++  rust::String remove_track(std::shared_ptr<RtpSender> sender) const;
+ 
+   void get_stats(
+diff --git a/src/peer_connection.cpp b/src/peer_connection.cpp
+--- a/src/peer_connection.cpp
++++ b/src/peer_connection.cpp
+@@ -261,8 +261,9 @@
+ }
+ 
+-void PeerConnection::remove_track(std::shared_ptr<RtpSender> sender) const {
++rust::String PeerConnection::remove_track(std::shared_ptr<RtpSender> sender) const {
++  // During reconnect the sender may still belong to the previous session.
++  // Preserve the RTC error without throwing through the Windows CXX bridge.
+   auto error = peer_connection_->RemoveTrackOrError(sender->rtc_sender());
+-  if (!error.ok())
+-    throw std::runtime_error(serialize_error(to_error(error)));
++  return error.ok() ? rust::String() : rust::String(serialize_error(to_error(error)));
+ }
+ 
+diff --git a/src/peer_connection.rs b/src/peer_connection.rs
+--- a/src/peer_connection.rs
++++ b/src/peer_connection.rs
+@@ -177,5 +177,6 @@
+             stream_ids: &Vec<String>,
+         ) -> Result<SharedPtr<RtpSender>>;
+-        fn remove_track(self: &PeerConnection, sender: SharedPtr<RtpSender>) -> Result<()>;
++        #[rust_name = "remove_track_raw"]
++        fn remove_track(self: &PeerConnection, sender: SharedPtr<RtpSender>) -> String;
+         fn get_stats(
+             self: &PeerConnection,
+@@ -239,4 +240,8 @@
+ impl ffi::PeerConnection {
++    pub fn remove_track(&self, sender: cxx::SharedPtr<crate::rtp_sender::ffi::RtpSender>) -> Result<(), ConfigError> {
++        let error = self.remove_track_raw(sender);
++        if error.is_empty() { Ok(()) } else { Err(ConfigError(error)) }
++    }
+     pub fn set_configuration(&self, config: ffi::RtcConfiguration) -> Result<(), ConfigError> {
+         let error = self.set_configuration_raw(config);
+         if error.is_empty() { Ok(()) } else { Err(ConfigError(error)) }

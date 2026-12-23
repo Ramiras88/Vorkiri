@@ -1,0 +1,349 @@
+diff --git a/include/livekit/peer_connection.h b/include/livekit/peer_connection.h
+index f12b653..7dfff62 100644
+--- a/include/livekit/peer_connection.h
++++ b/include/livekit/peer_connection.h
+@@ -55,7 +55,7 @@ class PeerConnection : webrtc::PeerConnectionObserver {
+ 
+   bool Initialize(webrtc::PeerConnectionInterface::RTCConfiguration config);
+ 
+-  void set_configuration(RtcConfiguration config) const;
++  rust::String set_configuration(RtcConfiguration config) const;
+ 
+   void set_bitrate(BitrateSettings settings) const;
+ 
+@@ -196,6 +196,7 @@ class PeerConnection : webrtc::PeerConnectionObserver {
+   void OnInterestingUsage(int usage_pattern) override;
+ 
+  private:
++  uint16_t bridge_port_ = 0;
+   std::shared_ptr<RtcRuntime> rtc_runtime_;
+   webrtc::scoped_refptr<webrtc::PeerConnectionFactoryInterface> pc_factory_;
+   rust::Box<PeerConnectionObserverWrapper> observer_;
+diff --git a/src/peer_connection.cpp b/src/peer_connection.cpp
+index d620a56..daf6c15 100644
+--- a/src/peer_connection.cpp
++++ b/src/peer_connection.cpp
+@@ -29,6 +29,32 @@
+ #include "livekit/rtc_error.h"
+ #include "livekit/rtp_transceiver.h"
+ #include "rtc_base/logging.h"
++#include "vorkiri_ice.h"
++
++// All FFI arguments are scalar. IPv4 is passed as a host-order integer.
++extern "C" int vk_ice_open(uint32_t service, uint16_t port) {
++  auto& p = vkice::policy(); std::lock_guard guard(p.lock);
++  if (p.direct_used || p.port || !service || port < 1024 || port == 7881 ||
++      (p.service && service != p.service)) return 0;
++  if (p.retired.test(port)) return -1;
++  p.strict = true; p.service = service; p.port = port; p.retired.set(port);
++  return 1;
++}
++extern "C" void vk_ice_close(uint16_t port) {
++  auto& p = vkice::policy(); std::lock_guard guard(p.lock);
++  if (p.port == port) { p.port = 0; p.grants = {}; }
++}
++extern "C" int vk_ice_claim(uint16_t port, uint16_t source) {
++  auto& p = vkice::policy(); std::lock_guard guard(p.lock);
++  if (!port || port != p.port || !source) return 0;
++  for (auto& g : p.grants) {
++    if (g.source == source && g.deadline > std::chrono::steady_clock::now()) {
++      g.source = 0; return 1;
++    }
++  }
++  return 0;
++}
++
+ 
+ namespace livekit_ffi {
+ 
+@@ -90,6 +116,7 @@ PeerConnection::~PeerConnection() {
+ 
+ bool PeerConnection::Initialize(
+     webrtc::PeerConnectionInterface::RTCConfiguration config) {
++  if (!vkice::configure(config, bridge_port_, true)) return false;
+   webrtc::PeerConnectionDependencies deps{this};
+   auto result =
+       pc_factory_->CreatePeerConnectionOrError(config, std::move(deps));
+@@ -103,13 +130,15 @@ bool PeerConnection::Initialize(
+   return true;
+ }
+ 
+-void PeerConnection::set_configuration(RtcConfiguration config) const {
+-  auto result =
+-      peer_connection_->SetConfiguration(to_native_rtc_configuration(config));
+-
+-  if (!result.ok()) {
+-    throw std::runtime_error(serialize_error(to_error(result)));
++rust::String PeerConnection::set_configuration(RtcConfiguration config) const {
++  auto cfg = to_native_rtc_configuration(config);
++  auto bound = bridge_port_;
++  if (!vkice::configure(cfg, bound, false)) {
++    return rust::String(serialize_error(to_error(webrtc::RTCError(
++        webrtc::RTCErrorType::INVALID_STATE, "inactive media route"))));
+   }
++  auto result = peer_connection_->SetConfiguration(cfg);
++  return result.ok() ? rust::String() : rust::String(serialize_error(to_error(result)));
+ }
+ 
+ void PeerConnection::set_bitrate(BitrateSettings settings) const {
+@@ -171,11 +200,17 @@ void PeerConnection::set_remote_description(
+     std::unique_ptr<SessionDescription> desc,
+     rust::Box<PeerContext> ctx,
+     rust::Fn<void(rust::Box<PeerContext>, RtcError)> on_complete) const {
++  auto remote = desc->clone()->release();
++  if (bridge_port_ && !vkice::filter(*remote, bridge_port_)) {
++    on_complete(std::move(ctx), to_error(webrtc::RTCError(
++        webrtc::RTCErrorType::INVALID_PARAMETER, "invalid routed SDP")));
++    return;
++  }
+   webrtc::scoped_refptr<NativeSetRemoteSdpObserver> observer =
+       webrtc::make_ref_counted<NativeSetRemoteSdpObserver>(std::move(ctx),
+                                                         on_complete);
+ 
+-  peer_connection_->SetRemoteDescription(desc->clone()->release(), observer);
++  peer_connection_->SetRemoteDescription(std::move(remote), observer);
+ }
+ 
+ void PeerConnection::restart_ice() const {
+@@ -186,9 +221,14 @@ void PeerConnection::add_ice_candidate(
+     std::shared_ptr<IceCandidate> candidate,
+     rust::Box<PeerContext> ctx,
+     rust::Fn<void(rust::Box<PeerContext>, RtcError)> on_complete) const {
++  auto ice = candidate->release();
++  if (bridge_port_) {
++    ice = vkice::map(*ice, bridge_port_);
++    if (!ice) { on_complete(std::move(ctx), to_error(webrtc::RTCError::OK())); return; }
++  }
+   auto owned_ctx = std::make_shared<rust::Box<PeerContext>>(std::move(ctx));
+   peer_connection_->AddIceCandidate(
+-      candidate->release(), [owned_ctx, on_complete](const webrtc::RTCError& err) {
++      std::move(ice), [owned_ctx, on_complete](const webrtc::RTCError& err) {
+         on_complete(std::move(*owned_ctx), to_error(err));
+       });
+ }
+diff --git a/src/peer_connection.rs b/src/peer_connection.rs
+index f0bba6e..dfb7016 100644
+--- a/src/peer_connection.rs
++++ b/src/peer_connection.rs
+@@ -141,7 +141,8 @@ pub mod ffi {
+ 
+         type PeerConnection;
+ 
+-        fn set_configuration(self: &PeerConnection, config: RtcConfiguration) -> Result<()>;
++        #[rust_name = "set_configuration_raw"]
++        fn set_configuration(self: &PeerConnection, config: RtcConfiguration) -> String;
+         fn set_bitrate(self: &PeerConnection, settings: BitrateSettings) -> Result<()>;
+ 
+         fn create_offer(
+@@ -228,6 +229,20 @@ pub struct PeerContext(pub Box<dyn Any + Send>);
+ // https://webrtc.github.io/webrtc-org/native-code/native-apis/
+ impl_thread_safety!(ffi::PeerConnection, Send + Sync);
+ 
++// Keep the error format consumed by the locked libwebrtc binding, without
++// unwinding a C++ exception through the Windows CXX bridge on rejection.
++#[derive(Debug)]
++pub struct ConfigError(pub(crate) String);
++impl ConfigError {
++    pub fn what(&self) -> &str { &self.0 }
++}
++impl ffi::PeerConnection {
++    pub fn set_configuration(&self, config: ffi::RtcConfiguration) -> Result<(), ConfigError> {
++        let error = self.set_configuration_raw(config);
++        if error.is_empty() { Ok(()) } else { Err(ConfigError(error)) }
++    }
++}
++
+ impl Default for ffi::RtcOfferAnswerOptions {
+     // static const int kUndefined = -1;
+     // static const int kMaxOfferToReceiveMedia = 1;
+diff --git a/src/peer_connection_factory.cpp b/src/peer_connection_factory.cpp
+index 2595f27..41d9997 100644
+--- a/src/peer_connection_factory.cpp
++++ b/src/peer_connection_factory.cpp
+@@ -44,6 +44,7 @@
+ #include "livekit/video_encoder_factory.h"
+ #include "livekit/webrtc.h"
+ #include "rtc_base/thread.h"
++#include "vorkiri_ice.h"
+ #include "webrtc-sys/src/peer_connection.rs.h"
+ #include "webrtc-sys/src/peer_connection_factory.rs.h"
+ 
+@@ -162,6 +163,7 @@ PeerConnectionFactory::PeerConnectionFactory(
+   dependencies.worker_thread = rtc_runtime_->worker_thread();
+   dependencies.signaling_thread = rtc_runtime_->signaling_thread();
+   dependencies.socket_factory = rtc_runtime_->network_thread()->socketserver();
++  dependencies.packet_socket_factory = std::make_unique<webrtc::VorkiriSockets>(dependencies.socket_factory);
+   dependencies.event_log_factory = std::make_unique<webrtc::RtcEventLogFactory>();
+   dependencies.env = env_;
+ 
+@@ -220,8 +222,8 @@ std::shared_ptr<PeerConnection> PeerConnectionFactory::create_peer_connection(
+       rtc_runtime_, peer_factory_, std::move(observer));
+ 
+   if (!pc->Initialize(to_native_rtc_configuration(config))) {
+-    throw std::runtime_error(serialize_error(to_error(webrtc::RTCError(
+-        webrtc::RTCErrorType::INTERNAL_ERROR, "failed to initialize pc"))));
++    // A denied route is an ordinary result, not a C++ exception.
++    return nullptr;
+   }
+ 
+   return pc;
+diff --git a/src/peer_connection_factory.rs b/src/peer_connection_factory.rs
+index 552a395..437616a 100644
+--- a/src/peer_connection_factory.rs
++++ b/src/peer_connection_factory.rs
+@@ -97,11 +97,12 @@ pub mod ffi {
+ 
+         fn zero_playout_delay_enabled(self: &PeerConnectionFactory) -> bool;
+ 
++        #[rust_name = "create_peer_connection_raw"]
+         fn create_peer_connection(
+             self: &PeerConnectionFactory,
+             config: RtcConfiguration,
+             observer: Box<PeerConnectionObserverWrapper>,
+-        ) -> Result<SharedPtr<PeerConnection>>;
++        ) -> SharedPtr<PeerConnection>;
+ 
+         fn create_video_track(
+             self: &PeerConnectionFactory,
+@@ -197,6 +198,22 @@ pub mod ffi {
+ 
+ impl_thread_safety!(ffi::PeerConnectionFactory, Send + Sync);
+ 
++impl ffi::PeerConnectionFactory {
++    pub fn create_peer_connection(
++        &self,
++        config: crate::peer_connection::ffi::RtcConfiguration,
++        observer: Box<PeerConnectionObserverWrapper>,
++    ) -> Result<SharedPtr<crate::peer_connection::ffi::PeerConnection>, crate::peer_connection::ConfigError> {
++        let pc = self.create_peer_connection_raw(config, observer);
++        if pc.is_null() {
++            return Err(crate::peer_connection::ConfigError(
++                "0000000a00000000000000failed to initialize pc".to_owned(),
++            ));
++        }
++        Ok(pc)
++    }
++}
++
+ pub trait PeerConnectionObserver: Send + Sync {
+     fn on_signaling_change(&self, new_state: ffi::SignalingState);
+     fn on_add_stream(&self, stream: SharedPtr<MediaStream>);
+diff --git a/src/vorkiri_ice.h b/src/vorkiri_ice.h
+new file mode 100644
+index 0000000..a732b86
+--- /dev/null
++++ b/src/vorkiri_ice.h
+@@ -0,0 +1,113 @@
++// Vorkiri: one immutable transport policy per process, one lease per voice call.
++#pragma once
++#include <array>
++#include <bitset>
++#include <chrono>
++#include <mutex>
++#include "api/peer_connection_interface.h"
++#include "p2p/base/basic_packet_socket_factory.h"
++
++namespace vkice {
++using Config = webrtc::PeerConnectionInterface::RTCConfiguration;
++inline webrtc::SocketAddress local(uint16_t port) {
++  return webrtc::SocketAddress(0x7f000001u, port);
++}
++struct Policy {
++  std::mutex lock;
++  bool strict = false;
++  bool direct_used = false;
++  uint32_t service = 0;
++  uint16_t port = 0;
++  // No port reuse across calls: queued retries from retired PCs keep the old address.
++  std::bitset<65536> retired;
++  struct Grant { int source = 0; std::chrono::steady_clock::time_point deadline; };
++  std::array<Grant, 16> grants{};
++};
++inline Policy& policy() { static Policy p; return p; }
++inline bool strict() {
++  auto& p = policy(); std::lock_guard guard(p.lock); return p.strict;
++}
++inline bool configure(Config& cfg, uint16_t& bound, bool initial) {
++  auto& p = policy(); std::lock_guard guard(p.lock);
++  if (!p.strict) {
++    p.direct_used = true;
++    return true;
++  }
++  if (!p.port || (!initial && bound != p.port) || cfg.servers.size() != 1 ||
++      cfg.servers[0].urls.size() != 1 ||
++      cfg.servers[0].urls[0] != "vorkiri-ice:" + std::to_string(p.port)) return false;
++  bound = p.port;
++  // Consume the in-process marker before libwebrtc sees any server URLs.
++  cfg.servers.clear();
++  cfg.set_port_allocator_flags(webrtc::PORTALLOCATOR_DISABLE_UDP |
++      webrtc::PORTALLOCATOR_DISABLE_STUN | webrtc::PORTALLOCATOR_DISABLE_RELAY |
++      webrtc::PORTALLOCATOR_DISABLE_ADAPTER_ENUMERATION);
++  return true;
++}
++inline std::unique_ptr<webrtc::IceCandidate> map(const webrtc::IceCandidate& in, uint16_t bound) {
++  auto& p = policy(); std::lock_guard guard(p.lock);
++  auto c = in.candidate();
++  if (!bound || bound != p.port || c.protocol() != "tcp" || c.tcptype() != "passive" ||
++      c.address().IsUnresolvedIP() || c.address() != webrtc::SocketAddress(p.service,7881)) return {};
++  c.set_address(local(bound));
++  return webrtc::CreateIceCandidate(in.sdp_mid(), in.sdp_mline_index(), c);
++}
++inline bool filter(webrtc::SessionDescriptionInterface& desc, uint16_t bound) {
++  // Copy before removal; the matching element is owned by the SDP collection.
++  for (size_t i=0; i<desc.number_of_mediasections(); ++i) {
++    auto* section = desc.candidates(i);
++    if (!section) continue;
++    auto copy = section->Clone();
++    for (const auto& c : copy.candidates()) {
++      if (!desc.RemoveCandidate(c.get())) return false;
++    }
++    for (const auto& c : copy.candidates()) {
++      auto mapped = map(*c, bound);
++      if (mapped && !desc.AddCandidate(mapped.get())) return false;
++    }
++  }
++  return true;
++}
++} // namespace vkice
++
++namespace webrtc {
++class VorkiriSockets final : public BasicPacketSocketFactory {
++  using Base = BasicPacketSocketFactory;
++ public:
++  using Base::Base;
++  std::unique_ptr<AsyncPacketSocket> CreateUdpSocket(const Environment& e,
++      const SocketAddress& a, uint16_t lo, uint16_t hi) override {
++    if (vkice::strict()) return nullptr;
++    return Base::CreateUdpSocket(e,a,lo,hi);
++  }
++  std::unique_ptr<AsyncPacketSocket> CreateClientUdpSocket(const Environment& e,
++      const SocketAddress& a, const SocketAddress& b, uint16_t lo, uint16_t hi,
++      const PacketSocketTcpOptions& o) override {
++    if (vkice::strict()) return nullptr;
++    return Base::CreateClientUdpSocket(e,a,b,lo,hi,o);
++  }
++  std::unique_ptr<AsyncListenSocket> CreateServerTcpSocket(const Environment& e,
++      const SocketAddress& a, uint16_t lo, uint16_t hi, int opts) override {
++    if (vkice::strict()) return nullptr;
++    return Base::CreateServerTcpSocket(e,a,lo,hi,opts);
++  }
++  std::unique_ptr<AsyncPacketSocket> CreateClientTcpSocket(const Environment& e,
++      const SocketAddress& a, const SocketAddress& b, const PacketSocketTcpOptions& opts) override {
++    if (!vkice::strict()) return Base::CreateClientTcpSocket(e,a,b,opts);
++    auto& p = vkice::policy(); std::lock_guard guard(p.lock);
++    if (!p.port || b != vkice::local(p.port)) return nullptr;
++    auto socket = Base::CreateClientTcpSocket(e,vkice::local(0),b,opts);
++    if (!socket) return nullptr;
++    const auto src = socket->GetLocalAddress();
++    if (!src.port() || src != vkice::local(src.port())) return nullptr;
++    const auto now = std::chrono::steady_clock::now();
++    for (auto& grant : p.grants) {
++      if (!grant.source || grant.deadline <= now) {
++        grant = {src.port(), now + std::chrono::seconds(1)};
++        return socket;
++      }
++    }
++    return nullptr;
++  }
++};
++} // namespace webrtc

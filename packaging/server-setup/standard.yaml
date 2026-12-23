@@ -1,0 +1,16 @@
+# Override the closed base only when the reviewed plan selected Standard.
+services:
+  pg:
+    mem_limit: 384m
+    memswap_limit: 384m
+    command: ['postgres', '-c', 'shared_buffers=64MB', '-c', 'max_connections=60', '-c', 'work_mem=2MB', '-c', 'maintenance_work_mem=32MB', '-c', 'jit=off']
+  api:
+    mem_limit: 320m
+    memswap_limit: 320m
+  rtc:
+    mem_limit: 320m
+    memswap_limit: 320m
+    environment: {GOMEMLIMIT: 192MiB, GOMAXPROCS: '2'}
+  edge:
+    mem_limit: 128m
+    memswap_limit: 128m

@@ -1,0 +1,76 @@
+# Disposable, offline capacity test only. No host port bindings.
+name: vklite27
+x-limits: &base
+  pull_policy: never
+  restart: 'no'
+  cgroup_parent: vklite27.slice
+  security_opt: ['no-new-privileges:true']
+  pids_limit: 96
+  logging:
+    driver: local
+    options: {max-size: 1m, max-file: '2'}
+services:
+  pg:
+    <<: *base
+    image: vklite27-pg:offline
+    mem_limit: 160m
+    memswap_limit: 160m
+    env_file: [pg.env]
+    volumes: ['db:/var/lib/postgresql']
+    command: ['postgres', '-c', 'shared_buffers=16MB', '-c', 'max_connections=30', '-c', 'work_mem=1MB', '-c', 'maintenance_work_mem=8MB', '-c', 'autovacuum_max_workers=1', '-c', 'jit=off']
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'vkowner', '-d', 'maintenance']
+      interval: 3s
+      retries: 20
+      timeout: 2s
+  api:
+    <<: *base
+    image: vklite27-api:offline
+    mem_limit: 120m
+    memswap_limit: 120m
+    env_file: [app.env]
+    environment:
+      SIVRYN_INSTANCE_NAME: VorkiriLiteLab
+      SIVRYN_REGISTRATION: invite_only
+      SIVRYN_LIVEKIT_URL: wss://lite.invalid:18443
+      SIVRYN_LIVEKIT_API_URL: http://rtc:7880
+      SIVRYN_DOWNLOAD_REPO: ''
+      SIVRYN_MAX_UPLOAD_MB: '12'
+      MALLOC_ARENA_MAX: '2'
+    read_only: true
+    cap_drop: [ALL]
+    tmpfs: ['/tmp:rw,noexec,nosuid,size=12m']
+    volumes: ['files:/data/files']
+    depends_on:
+      pg: {condition: service_healthy}
+  rtc:
+    <<: *base
+    image: vklite27-rtc:offline
+    mem_limit: 168m
+    memswap_limit: 168m
+    env_file: [rtc.env]
+    environment: {GOMEMLIMIT: 96MiB, GOMAXPROCS: '1'}
+    cap_drop: [ALL]
+    volumes: ['./rtc.yaml:/etc/livekit.yaml:ro']
+    command: ['--config', '/etc/livekit.yaml']
+    networks:
+      default: {ipv4_address: 172.29.231.4}
+  edge:
+    <<: *base
+    image: vklite27-edge:offline
+    mem_limit: 32m
+    memswap_limit: 32m
+    entrypoint: [nginx]
+    command: ['-g', 'daemon off;']
+    read_only: true
+    tmpfs: ['/tmp:rw,noexec,nosuid,size=20m']
+    volumes: ['./edge.conf:/etc/nginx/nginx.conf:ro', './cert:/cert:ro']
+    depends_on: [api, rtc]
+volumes:
+  db: {}
+  files: {}
+networks:
+  default:
+    internal: true
+    ipam:
+      config: [{subnet: 172.29.231.0/28}]

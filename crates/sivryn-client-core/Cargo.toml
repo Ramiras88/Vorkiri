@@ -1,0 +1,30 @@
+[package]
+name = "sivryn-client-core"
+description = "Sivryn client library: REST API and gateway client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[features]
+ice-tcp = []
+
+[dependencies]
+sha2.workspace = true
+base64.workspace = true
+chrono.workspace = true
+sivryn-protocol.workspace = true
+
+tokio.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+reqwest = { workspace = true, features = ["socks"] }
+tokio-tungstenite.workspace = true
+rustls.workspace = true
+async-trait = "0.1"
+livekit-net = "=0.1.3"

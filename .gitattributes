@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.ico binary
+*.png binary
+*.rgba binary
+*.ttf binary
+*.otf binary
+*.patch -text
