@@ -31,6 +31,10 @@
 !/packaging/server-setup/update.py
 !/packaging/server-setup/test_update.py
 !/packaging/server-setup/vorkiri-recover.service
+!/packaging/windows/bundle.py
+!/packaging/windows/Vorkiri.iss
+!/packaging/windows/test_bundle.py
+!/packaging/windows/README.md
 !/tools/lite/receipt.py
 !/tools/lite/recovery.sh
 !/tools/lite/snapshot.py

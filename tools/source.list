@@ -394,6 +394,10 @@ source packaging/server-setup/test_deploy.py
 source packaging/server-setup/test_update.py
 source packaging/server-setup/update.py
 source packaging/server-setup/vorkiri-recover.service
+source packaging/windows/README.md
+source packaging/windows/Vorkiri.iss
+source packaging/windows/bundle.py
+source packaging/windows/test_bundle.py
 source rustfmt.toml
 source tests/lab/ice18c/ice18c.patch
 source tests/lab/ice18e/remove-track.patch

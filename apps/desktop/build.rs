@@ -5,7 +5,7 @@
 //!   `sivryn_media::media_foundation_available` guards every call into it.
 
 fn main() {
-    let build = 25u16;
+    let build = 26u16;
     let version = format!("{}.{}", env!("CARGO_PKG_VERSION"), build);
     println!("cargo:rustc-env=VORKIRI_BUILD={build}");
     println!("cargo:rustc-env=VORKIRI_VERSION={version}");
