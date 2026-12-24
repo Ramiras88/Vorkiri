@@ -1,14 +1,46 @@
 # Vorkiri
 
-[Русский](README.md) · [Owner guide](OWNER.md) · [Friend guide](GUEST.md) · [FAQ](FAQ.md)
+[![Beta 0.1.0.29](docs/preview/version.png)](CHANGELOG.md) ![Windows 11 x64](docs/preview/platform.png) [![AGPL-3.0-or-later](docs/preview/license.png)](LICENSE)
 
-Vorkiri is a self-hosted Windows chat and calling app for friends. You rent a virtual private server (VPS) and set it up from the Windows client. You and a friend can then talk in voice rooms, share a screen, send messages and exchange files. Your friend only needs the client and a personal invitation, not access to the VPS.
+**Voice rooms and chat for friends on your own server.** Talk, share your screen and exchange files. One person sets up the server from Windows. Everyone else connects with an invitation.
 
-**Pre-release source code.** This repository does not include a Windows installer or the server image archive. The experimental wizard requires a compatible Windows x64 client and a matching `vorkiri-server.tar.gz` next to the executable. Use **Vorkiri Client** for invitations or **Vorkiri Owner** to include the server archive in the Windows installation. Both install the same app. Neither installer connects to your VPS. Building the client alone does not produce that archive. Use a new, dedicated VPS only. A normal installation is permanent, not a trial or an upgrade.
+> **Source code only.** Windows installers are still being tested. [Build information](#source-and-development)
+
+| What would you like to do? | Edition | What you need |
+|---|---|---|
+| [Connect to a server](#connect-to-a-server) | Client | An invitation from the owner |
+| [Create a server](#set-up-a-server-from-windows) | Owner | A new Ubuntu 24.04 x64 VPS |
+
+[FAQ](FAQ.md) · [Русский](README.md)
+
+<details>
+<summary>First launch</summary>
+
+![First launch](docs/preview/home.png)
+
+</details>
+
+<details>
+<summary>Connect with an invitation</summary>
+
+![Connect with an invitation](docs/preview/join-invite.png)
+
+</details>
+
+<details>
+<summary>Server setup in Owner</summary>
+
+![Server setup in Owner](docs/preview/create-server.png)
+
+</details>
+
+[Owner guide](OWNER.md) · [Connection guide](GUEST.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
+
+The experimental wizard requires a compatible Windows x64 client and a matching `vorkiri-server.tar.gz` next to the executable. Use **Vorkiri Client** for invitations or **Vorkiri Owner** to include the server archive in the Windows installation. Both install the same app. Neither installer connects to your VPS. Building the client alone does not produce that archive. Use a new, dedicated VPS only. A normal installation is permanent, not a trial or an upgrade.
 
 ## Set up a server from Windows
 
-The setup wizard uses Russian labels. If you already have a Friend invitation, skip to [Join a friend](#join-a-friend).
+The setup wizard uses Russian labels. If you already have a Friend invitation, skip to [Connect to a server](#connect-to-a-server).
 
 Before you start, check the following:
 
@@ -41,7 +73,7 @@ On **«Сервер готов»** (Server ready), save each code separately in 
 2. **«Скопировать код владельца»** copies your Host code. Keep it private. Copy it last for your own sign-in.
 3. Select **«Войти как владелец»** (Sign in as owner), check the address, then choose **«К вводу кода»** (Enter code). Paste the Host code into **«Код доступа»** (Access code) and click **«Войти»** (Sign in).
 
-## Join a friend
+## Connect to a server
 
 1. Copy the complete Friend invitation from the owner. In the Windows client, select **«Присоединиться по приглашению»** (Join by invitation), then **«Вставить»** (Paste, or Ctrl+V) and **«Продолжить»** (Continue). **«Использовать локальный профиль»** is an alternative for an existing local profile. No terminal or separate profile import is needed for this invitation.
 2. The wizard saves the public server profile locally and shows its address. Confirm the address and port with the owner through another trusted channel. If they differ, click **«Назад»** (Back) and stop.

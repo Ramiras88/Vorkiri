@@ -163,6 +163,12 @@ source crates/sivryn-server/tests/social.rs
 asset:fa3fb1277fcdd9415b9491c535a686c4edd5cea519ad461f30d63f2169ad0ee1 docs/brand/Vorkiri.ico
 asset:07d9f89a2d4c58a6c8f91f05b9b1f23515f902f640ef8965269f1ba49e621cc4 docs/brand/Vorkiri.png
 source docs/brand/Vorkiri.svg
+asset:29570000b35eea91589c43767f87545ef201adce92860b4f791e8893d7f0f198 docs/preview/create-server.png
+asset:269f81a1e45bad84791ba494672dff39c1f7fb6a607744237c6779fc303b1b22 docs/preview/home.png
+asset:d2d9a2e630709059681461617f92d796e4a420aaa5f6480b4c9786674c60ad01 docs/preview/join-invite.png
+asset:29cb7985486e3ce5b34942b699cd817d3b192883391262c9f7cda53013d4e4ed docs/preview/license.png
+asset:7787024b8e78320253195566680b62704068e8a83d1aeac1b738263fc1ddb388 docs/preview/platform.png
+asset:48c7ce6e20141fa3efdca1dd3a482efc2243c97c899843a66e3695ed032537d0 docs/preview/version.png
 source native18e-close/webrtc-sys-0.3.49/Cargo.lock
 source native18e-close/webrtc-sys-0.3.49/Cargo.toml
 source native18e-close/webrtc-sys-0.3.49/Cargo.toml.orig

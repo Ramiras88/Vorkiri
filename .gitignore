@@ -71,6 +71,12 @@
 !/vendor/**/*.md
 !/vendor/**/*.otf
 !/docs/brand/Vorkiri.*
+!/docs/preview/create-server.png
+!/docs/preview/home.png
+!/docs/preview/join-invite.png
+!/docs/preview/license.png
+!/docs/preview/platform.png
+!/docs/preview/version.png
 !/docs/*.md
 !/tests/lab/**/*.patch
 !/tests/lab/server-setup/README.md
