@@ -1,17 +1,17 @@
 # Vorkiri
 
-[![Beta 0.1.0.31](docs/preview/version.png)](CHANGELOG.md) ![Windows 11 x64](docs/preview/platform.png) [![AGPL-3.0-or-later](docs/preview/license.png)](LICENSE)
+[![Beta 0.1.0.32](docs/preview/version.png)](CHANGELOG.md) ![Windows 11 x64](docs/preview/platform.png) [![AGPL-3.0-or-later](docs/preview/license.png)](LICENSE)
 
 **Voice rooms and chat for friends on your own server.** Talk, share your screen and exchange files. One person sets up the server from Windows. Everyone else connects with an invitation.
 
-**[Beta 31 for Windows 11 x64](https://github.com/Ramiras88/Vorkiri/releases/tag/v0.1.0.31)** · [SHA-256 checksums](https://github.com/Ramiras88/Vorkiri/releases/download/v0.1.0.31/SHA256SUMS) · [Build information](#source-and-development)
+**[Beta 32 for Windows 11 x64](https://github.com/Ramiras88/Vorkiri/releases/tag/v0.1.0.32)** · [SHA-256 checksums](https://github.com/Ramiras88/Vorkiri/releases/download/v0.1.0.32/SHA256SUMS) · [Build information](#source-and-development)
 
-Choose one installer. Both are unsigned. If you already have Owner, use the Owner installer to update it.
+Choose one installer. Both are unsigned. If you already have Owner, use the Owner installer to update it. From Beta 30, first install the same edition of [Beta 31](https://github.com/Ramiras88/Vorkiri/releases/tag/v0.1.0.31).
 
 | What would you like to do? | Edition | What you need |
 |---|---|---|
-| [Connect to a server](#connect-to-a-server) | [Download Client](https://github.com/Ramiras88/Vorkiri/releases/download/v0.1.0.31/Vorkiri-Client-0.1.0.31-x64-Setup.exe) | An invitation from the owner |
-| [Create a server](#set-up-a-server-from-windows) | [Download Owner](https://github.com/Ramiras88/Vorkiri/releases/download/v0.1.0.31/Vorkiri-Owner-0.1.0.31-x64-Setup.exe) | A new Ubuntu 24.04 x64 VPS with access to Docker Hub |
+| [Connect to a server](#connect-to-a-server) | [Download Client](https://github.com/Ramiras88/Vorkiri/releases/download/v0.1.0.32/Vorkiri-Client-0.1.0.32-x64-Setup.exe) | An invitation from the owner |
+| [Create a server](#set-up-a-server-from-windows) | [Download Owner](https://github.com/Ramiras88/Vorkiri/releases/download/v0.1.0.32/Vorkiri-Owner-0.1.0.32-x64-Setup.exe) | A new Ubuntu 24.04 x64 VPS with access to Docker Hub |
 
 [FAQ](FAQ.md) · [Русский](README.md)
 
@@ -38,7 +38,7 @@ Choose one installer. Both are unsigned. If you already have Owner, use the Owne
 
 [Owner guide](OWNER.md) · [Connection guide](GUEST.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 
-Beta 31 requires outbound access to Docker Hub from the VPS. Third-party images are pulled by digest on the server, not shipped in the installer. The experimental wizard requires a compatible Windows x64 client and a matching `vorkiri-server.tar.gz` next to the executable. Use **Vorkiri Client** for invitations or **Vorkiri Owner** to include the server archive in the Windows installation. Both install the same app. Neither installer connects to your VPS. Building the client alone does not produce that archive. Use a new, dedicated VPS only. A normal installation is permanent, not a trial or an upgrade.
+Beta 32 requires outbound access to Docker Hub from the VPS. Third-party images are pulled by digest on the server, not shipped in the installer. The experimental wizard requires a compatible Windows x64 client and a matching `vorkiri-server.tar.gz` next to the executable. Use **Vorkiri Client** for invitations or **Vorkiri Owner** to include the server archive in the Windows installation. Both install the same app. Neither installer connects to your VPS. Building the client alone does not produce that archive. Use a new, dedicated VPS only. A normal installation is permanent, not a trial or an upgrade.
 
 ## Set up a server from Windows
 
@@ -58,8 +58,8 @@ Before you start, check the following:
 
 These are planning thresholds, not performance guarantees. The wizard tries Standard first, then Lite. If neither fits, it blocks installation.
 
-1. Select **«Создать свой сервер»** (Create your own server). Enter the public IPv4 address and SSH port. The Beta 32 source defaults to password login, `root` and port `22`. Other usernames allow inspection only. Select **«Получить отпечаток»** (Get fingerprint).
-2. Compare the entire ED25519 `SHA256:…` fingerprint with the provider panel or `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` in the provider console. Confirm only an exact match. For SSH key login or the published Beta 31 build, select the method, click **«Далее»** and paste the fingerprint manually.
+1. Select **«Создать свой сервер»** (Create your own server). Enter the public IPv4 address and SSH port. Beta 32 defaults to password login, `root` and port `22`. Other usernames allow inspection only. Select **«Получить отпечаток»** (Get fingerprint).
+2. Compare the entire ED25519 `SHA256:…` fingerprint with the provider panel or `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` in the provider console. Confirm only an exact match. For SSH key login or the previous Beta 31 build, select the method, click **«Далее»** and paste the fingerprint manually.
 3. Click **«Проверить VPS»** (Check VPS). The wizard checks the host key again before authentication and inspects the server without installing anything. Stop if the key differs.
 4. Open **«План установки»** (Installation plan). Review the address, resources and ports. If Docker is absent, package installation requires separate consent. Only if you agree, select **«Подтверждаю установку и публикацию трёх портов»** (Confirm installation and exposure of three ports), then click **«Установить на VPS»** (Install on VPS). Keep the client open.
 

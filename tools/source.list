@@ -168,7 +168,7 @@ asset:269f81a1e45bad84791ba494672dff39c1f7fb6a607744237c6779fc303b1b22 docs/prev
 asset:d2d9a2e630709059681461617f92d796e4a420aaa5f6480b4c9786674c60ad01 docs/preview/join-invite.png
 asset:29cb7985486e3ce5b34942b699cd817d3b192883391262c9f7cda53013d4e4ed docs/preview/license.png
 asset:7787024b8e78320253195566680b62704068e8a83d1aeac1b738263fc1ddb388 docs/preview/platform.png
-asset:2552fe544995384ec6f568d8c1986a0785bd06f291d65cd2c168b902c4bd846f docs/preview/version.png
+asset:c32d9d7541cbd29a701cf29c3bce95fcf41c9dd5a7ea21bd758c521924c78dca docs/preview/version.png
 source native18e-close/webrtc-sys-0.3.49/Cargo.lock
 source native18e-close/webrtc-sys-0.3.49/Cargo.toml
 source native18e-close/webrtc-sys-0.3.49/Cargo.toml.orig
