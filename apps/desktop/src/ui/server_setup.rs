@@ -20,6 +20,8 @@ enum Page {
     Home,
     Details,
     Trust,
+    Fetching,
+    Compare,
     AwaitingHost,
     Checking,
     Report,
@@ -33,10 +35,16 @@ enum Page {
 }
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
 enum Login {
-    RootPassword,
     #[default]
+    Password,
     RootKey,
     Sudo,
+}
+struct HostPreview {
+    target: Target,
+    ip: std::net::IpAddr,
+    digest: [u8; 32],
+    confirmed: bool,
 }
 #[derive(Default)]
 struct Wizard {
@@ -51,6 +59,7 @@ struct Wizard {
     user: String,
     method: Login,
     fingerprint: String,
+    preview: Option<HostPreview>,
     pending: Option<Provision>,
     attempt: Option<AttemptId>,
     cancel: Option<tokio::sync::oneshot::Sender<()>>,
@@ -60,6 +69,7 @@ struct Wizard {
     confirm_install: bool,
     docker_consent: bool,
     root_reminder: bool,
+    show_password_steps: bool,
     receipt: Option<Receipt>,
     copied: Option<&'static str>,
     pin: String,
@@ -68,13 +78,21 @@ struct Wizard {
 }
 impl Wizard {
     fn new() -> Self {
-        Self { port: "22".into(), has_package: crate::provision::has_server_package(), ..Self::default() }
+        Self {
+            user: "root".into(),
+            port: "22".into(),
+            has_package: crate::provision::has_server_package(),
+            ..Self::default()
+        }
+    }
+    fn display_name(&self) -> &str {
+        if self.name.trim().is_empty() { "Мой сервер" } else { self.name.trim() }
     }
     fn pasting_invite(&self) -> bool {
         self.page == Page::Select && self.invited && !self.use_local
     }
     fn target(&self) -> Result<Target, &'static str> {
-        if self.name.trim().is_empty() || self.name.chars().count() > 48 || self.name.chars().any(char::is_control) {
+        if self.name.chars().count() > 48 || self.name.chars().any(char::is_control) {
             return Err("Введите название сервера — до 48 символов.");
         }
         if self.name.contains(['$', '\\', '"', '\'', '`', '#']) {
@@ -91,16 +109,62 @@ impl Wizard {
         let t = Target {
             host: self.host.clone(),
             port: self.port.parse().map_err(|_| "Проверьте порт SSH.")?,
-            user: if self.method == Login::Sudo { self.user.clone() } else { "root".into() },
-            method: if self.method == Login::RootPassword { Method::Password } else { Method::Key },
+            user: if self.method == Login::RootKey { "root".into() } else { self.user.clone() },
+            method: if self.method == Login::Password { Method::Password } else { Method::Key },
         };
-        if !t.valid() {
+        if !t.valid() || t.user.len() > 64 {
             return Err("Проверьте адрес без протокола и имя пользователя SSH.");
         }
         Ok(t)
     }
+    fn begin_preview(&mut self) -> Result<(Target, Rc<()>, tokio::sync::oneshot::Receiver<()>), &'static str> {
+        if self.page != Page::Details || self.method != Login::Password {
+            return Err("Проверьте параметры VPS.");
+        }
+        let target = self.target()?;
+        self.invalidate();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.cancel = Some(tx);
+        self.page = Page::Fetching;
+        Ok((target, self.ticket.clone(), rx))
+    }
+    fn finish_preview(
+        &mut self,
+        ticket: &Rc<()>,
+        target: Target,
+        result: Result<(std::net::IpAddr, [u8; 32]), &'static str>,
+    ) {
+        if self.page != Page::Fetching
+            || !Rc::ptr_eq(ticket, &self.ticket)
+            || self.target().ok().as_ref() != Some(&target)
+        {
+            return;
+        }
+        self.cancel = None;
+        match result {
+            Ok((ip, digest)) => {
+                self.preview = Some(HostPreview { target, ip, digest, confirmed: false });
+                self.page = Page::Compare;
+            }
+            Err(msg) => {
+                self.back();
+                self.error = Some(msg);
+            }
+        }
+    }
     fn dispatch(&mut self) -> Option<(Provision, AttemptId, tokio::sync::oneshot::Receiver<()>)> {
-        if self.page != Page::AwaitingHost {
+        if self.page == Page::Compare {
+            let preview = self.preview.as_ref()?;
+            if !preview.confirmed || self.target().ok().as_ref() != Some(&preview.target) {
+                return None;
+            }
+            let mut flow = Provision::new(preview.target.clone());
+            self.attempt = Some(flow.begin_check(preview.digest).ok()?);
+            self.pending = Some(flow);
+        } else if self.page != Page::AwaitingHost {
+            return None;
+        }
+        if self.target().ok().as_ref() != Some(self.pending.as_ref()?.target()) {
             return None;
         }
         let flow = self.pending.take()?;
@@ -115,6 +179,7 @@ impl Wizard {
         self.confirm_install = false;
         self.docker_consent = false;
         self.root_reminder = false;
+        self.show_password_steps = false;
     }
     fn verified_plan(&self) -> Option<&Inspection> {
         let info = self.report.as_ref()?;
@@ -139,10 +204,10 @@ impl Wizard {
         }
         let info = self.report.take()?;
         let packages = info.docker == Docker::Absent && self.docker_consent;
-        self.root_reminder &= self.method == Login::RootPassword;
+        self.root_reminder &= self.method == Login::Password;
         self.page = Page::Installing;
         self.error = None;
-        Some((info, self.name.trim().to_owned(), packages))
+        Some((info, self.display_name().to_owned(), packages))
     }
     fn finish_install(&mut self, ticket: &Rc<()>, outcome: Result<Receipt, &'static str>) {
         if self.page != Page::Installing || !Rc::ptr_eq(ticket, &self.ticket) {
@@ -169,6 +234,7 @@ impl Wizard {
         self.error = None;
         self.pending = None;
         self.fingerprint.clear();
+        self.preview = None;
         self.endpoint.clear();
     }
     fn back(&mut self) {
@@ -189,9 +255,12 @@ impl Wizard {
             self.page = Page::Report;
             return;
         }
+        let auto = self.preview.is_some();
         self.invalidate();
         self.page = match page {
-            Page::Trust => Page::Details,
+            Page::Trust | Page::Fetching | Page::Compare => Page::Details,
+            Page::Checking | Page::Report if auto => Page::Details,
+            Page::Failed if self.method == Login::Password => Page::Details,
             Page::AwaitingHost | Page::Checking | Page::Report | Page::Failed => Page::Trust,
             Page::Review => Page::Select,
             _ => {
@@ -220,7 +289,7 @@ impl Wizard {
             Page::Report if self.report.is_some() => {
                 self.clear_consent();
                 self.page = Page::Plan;
-                self.root_reminder = self.method == Login::RootPassword && self.verified_plan().is_some();
+                self.root_reminder = self.method == Login::Password && self.verified_plan().is_some();
             }
             Page::Installed => {
                 let missing = "Профиль сервера недоступен. Сохраните оба кода перед выходом.";
@@ -312,21 +381,47 @@ const CSS: &str = r#"
 }
 "#;
 
-fn start_check(mut wizard: Signal<Wizard>) {
-    let (flow, id, mut cancel) = {
+fn start_preview(mut wizard: Signal<Wizard>) {
+    let (target, ticket, mut cancel) = {
         let mut w = wizard.write();
+        if w.page != Page::Details {
+            return;
+        }
+        match w.begin_preview() {
+            Ok(request) => request,
+            Err(message) => {
+                w.error = Some(message);
+                return;
+            }
+        }
+    };
+    spawn(async move {
+        tokio::select! { biased;
+            _ = &mut cancel => {},
+            outcome = crate::provision::preview_host(&target) => {
+                wizard.write().finish_preview(&ticket, target, outcome);
+            }
+        }
+    });
+}
+fn start_check(mut wizard: Signal<Wizard>, ticket: Rc<()>) {
+    let (flow, id, mut cancel, ip) = {
+        let mut w = wizard.write();
+        if !Rc::ptr_eq(&ticket, &w.ticket) {
+            return;
+        }
         let Some(request) = w.dispatch() else {
             return;
         };
-        request
+        (request.0, request.1, request.2, w.preview.as_ref().map(|p| p.ip))
     };
     spawn(async move {
         tokio::select! {biased;
             _=&mut cancel=>{},
-            outcome=crate::provision::check(flow,id)=>{
+            outcome=crate::provision::check(flow,id,ip)=>{
                 let mut w=wizard.write();
                 // No yield between choosing this branch and applying its result.
-                if w.page!=Page::Checking{return;}
+                if w.page!=Page::Checking || !Rc::ptr_eq(&ticket, &w.ticket){return;}
                 w.cancel=None;
                 match outcome {
                     Ok(info)=>{w.report=Some(info);w.page=Page::Report;}
@@ -347,6 +442,10 @@ fn start_install(mut wizard: Signal<Wizard>, ticket: Rc<()>) {
 }
 fn next(mut wizard: Signal<Wizard>, from: Page) {
     if wizard.peek().page != from {
+        return;
+    }
+    if from == Page::Details && wizard.peek().method == Login::Password {
+        start_preview(wizard);
         return;
     }
     let mut w = wizard.write();
@@ -393,7 +492,13 @@ fn screen(mut wizard: Signal<Wizard>) -> Element {
         &["Доступ к VPS", "Проверка VPS", "План установки", "Завершение"]
     };
     let index = match page {
-        Page::Trust | Page::AwaitingHost | Page::Checking | Page::Report | Page::Review => 1,
+        Page::Fetching
+        | Page::Compare
+        | Page::Trust
+        | Page::AwaitingHost
+        | Page::Checking
+        | Page::Report
+        | Page::Review => 1,
         Page::Plan => 2,
         Page::Installing | Page::Installed | Page::Failed => 3,
         _ => 0,
@@ -410,6 +515,7 @@ fn screen(mut wizard: Signal<Wizard>) -> Element {
         "Свой сервер"
     };
     let primary = match page {
+        Page::Details if w.method == Login::Password => "Получить отпечаток",
         Page::Details => "Далее",
         Page::Trust => "Далее",
         Page::Report => "План установки",
@@ -469,6 +575,7 @@ fn screen(mut wizard: Signal<Wizard>) -> Element {
                             div{key:"{page_key}",id:"setup-pane",class:"pane25",
                                 {match page {
                                     Page::Details=>details(wizard),
+                                    Page::Fetching|Page::Compare=>compare_host(wizard),
                                     Page::Trust|Page::AwaitingHost|Page::Checking=>trust(wizard),
                                     Page::Report|Page::Plan=>inspection(wizard),
                                     Page::Installing|Page::Installed|Page::Failed=>installation(wizard),
@@ -480,7 +587,7 @@ fn screen(mut wizard: Signal<Wizard>) -> Element {
                     }
                     div{class:"line25 foot25",
                         if !matches!(page,Page::Installing|Page::Installed) {
-                            button{id:"setup-back",class:"button ghost",onclick:move |_|if wizard.peek().page==page {wizard.write().back();},if page==Page::Checking{"Отмена"}else{"Назад"}}
+                            button{id:"setup-back",class:"button ghost",onclick:move |_|if wizard.peek().page==page {wizard.write().back();},if matches!(page,Page::Fetching|Page::Checking){"Отмена"}else{"Назад"}}
                         }
                         if let Some(message)=w.error.filter(|_|page!=Page::Failed){
                             div{id:"setup-error",role:"alert",class:"caption25",style:"color:var(--red);flex:1;","{message}"}
@@ -497,8 +604,10 @@ fn screen(mut wizard: Signal<Wizard>) -> Element {
                                 }
                             }
                         }
-                        if page==Page::AwaitingHost {
-                            button{id:"check-vps",class:"button primary",onclick:move |_|start_check(wizard),"Проверить VPS"}
+                        if page==Page::Compare || page==Page::AwaitingHost {
+                            button{id:"check-vps",class:"button primary",disabled:page==Page::Compare && !w.preview.as_ref().is_some_and(|p| p.confirmed),onclick:move |_|start_check(wizard,ticket.clone()),"Проверить VPS"}
+                        }else if page==Page::Fetching {
+                            span{class:"caption25","Без входа"}
                         }else if page==Page::Checking {
                             span{class:"caption25","Только чтение"}
                         }else if page==Page::Plan && w.verified_plan().is_some() {
@@ -521,8 +630,12 @@ fn screen(mut wizard: Signal<Wizard>) -> Element {
 fn details(mut wizard: Signal<Wizard>) -> Element {
     let w = wizard.read();
     let help = match w.method {
-        Login::RootPassword => {
-            "Пароль root запрашивает только Windows OpenSSH в отдельном окне. Не вводите его в Vorkiri."
+        Login::Password => {
+            if w.user == "root" {
+                "Пароль вводится в Windows OpenSSH после сверки сервера."
+            } else {
+                "Без root доступна только проверка, без установки."
+            }
         }
         Login::RootKey => "Для root используется стандартный ключ id_ed25519 без запроса пароля.",
         Login::Sudo => "Вход по ключу id_ed25519. Проверка не запрашивает права sudo.",
@@ -533,10 +646,6 @@ fn details(mut wizard: Signal<Wizard>) -> Element {
             }else{
                 span{id:"package-note",class:"caption25","Сейчас доступна только проверка VPS. Для установки нужен Vorkiri Owner."}
             }}
-        div{class:"stack25",label{class:"label25",r#for:"vps-name","Название сервера"}
-            input{id:"vps-name",class:"input",r#type:"text",placeholder:"Название для друзей",value:"{w.name}",
-                oninput:move|e|{let mut f=wizard.write();if f.page!=Page::Details{return;}f.invalidate();f.name=e.value();}}
-        }
         div{class:"line25",
             div{class:"stack25",style:"flex:1 1 0;",label{class:"label25",r#for:"vps-host","Адрес VPS"}
                 input{id:"vps-host",class:"input",r#type:"text",placeholder:"IP-адрес или имя хоста",value:"{w.host}",
@@ -547,11 +656,29 @@ fn details(mut wizard: Signal<Wizard>) -> Element {
                     oninput:move|e|{let mut f=wizard.write();if f.page!=Page::Details{return;}f.invalidate();f.port=e.value();}}
             }
         }
+        div{class:"line25",
+            div{class:"stack25",style:"flex:1 1 0;",label{class:"label25",r#for:"vps-name","Название сервера"}
+                input{id:"vps-name",class:"input",r#type:"text",placeholder:"Мой сервер",value:"{w.name}",
+                    oninput:move|e|{let mut f=wizard.write();if f.page!=Page::Details{return;}f.invalidate();f.name=e.value();}}
+            }
+            if w.method==Login::Password {
+                div{class:"stack25",style:"width:125px;",label{class:"label25",r#for:"vps-login","Логин SSH"}
+                    input{id:"vps-login",class:"input",r#type:"text",value:"{w.user}",
+                        oninput:move|e|{let mut f=wizard.write();if f.page==Page::Details && f.method==Login::Password {f.invalidate();f.user=e.value();}}}
+                }
+            }
+        }
         div{class:"stack25",span{class:"label25","Способ входа"}
             div{class:"line25",role:"group",aria_label:"Способ входа по SSH",
-                for (id,m,label) in [("root-pass",Login::RootPassword,"Пароль root"),("root-key",Login::RootKey,"Ключ SSH"),("sudo-key",Login::Sudo,"С sudo")] {
+                for (id,m,label) in [("root-pass",Login::Password,"Пароль"),("root-key",Login::RootKey,"Ключ SSH"),("sudo-key",Login::Sudo,"С sudo")] {
                     button{id:id,class:if w.method==m{"button mode25 selected25"}else{"button mode25"},
-                        aria_pressed:if w.method==m{"true"}else{"false"},onclick:move |_|{let mut f=wizard.write();if f.page!=Page::Details{return;}f.invalidate();f.method=m;},"{label}"}
+                        aria_pressed:if w.method==m{"true"}else{"false"},onclick:move |_|{
+                            let mut f=wizard.write();
+                            if f.page != Page::Details || f.method == m { return; }
+                            f.invalidate();
+                            f.user = if m == Login::Sudo { String::new() } else { "root".into() };
+                            f.method = m;
+                        },"{label}"}
                 }
             }
         }
@@ -564,11 +691,42 @@ fn details(mut wizard: Signal<Wizard>) -> Element {
         div{class:"caption25","{help}"}
     }
 }
+fn compare_host(mut wizard: Signal<Wizard>) -> Element {
+    let w = wizard.read();
+    let Some(p) = w.preview.as_ref() else {
+        return rsx! {div{id:"fetching-host",role:"status","Получаем отпечаток ED25519 без входа на VPS…"}};
+    };
+    let ticket = w.ticket.clone();
+    let digest = STANDARD_NO_PAD.encode(p.digest);
+    let checked = p.confirmed;
+    rsx! {
+        h1{class:"h25","Это ваш сервер?"}
+        div{class:"stack25 summary25",
+            span{class:"caption25","{p.target.user} · {p.ip} · порт {p.target.port} · ED25519"}
+            span{id:"host-digest",style:"font-family:monospace;font-size:0.86rem;overflow-wrap:anywhere;","SHA256:{digest}"}
+        }
+        span{class:"caption25","Сравните весь отпечаток с данными хостера. Если в панели его нет, выполните в консоли хостера:"}
+        span{class:"caption25",style:"overflow-wrap:anywhere;","ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"}
+        button{id:"confirm-host",role:"checkbox",aria_checked:if checked{"true"}else{"false"},class:"button consent29",
+            onclick:move |_| {
+                let mut f=wizard.write();
+                if f.page == Page::Compare && Rc::ptr_eq(&ticket, &f.ticket)
+                    && let Some(p) = f.preview.as_mut() {
+                    p.confirmed = !p.confirmed;
+                }
+            },
+            span{class:if checked{"checkbox on"}else{"checkbox"}, if checked {Svg{icon:Icon::Check,size:13}}}
+            span{"Отпечаток совпадает с данными хостера"}
+        }
+        span{class:"caption25","Если не совпадает, нажмите «Назад». Пароль вводите только в окне Windows OpenSSH после сверки."}
+    }
+}
 fn trust(mut wizard: Signal<Wizard>) -> Element {
     let w = wizard.read();
+    let name = w.display_name();
     rsx! {
         h1{class:"h25","Сверка ключа хоста"}
-        div{class:"stack25 summary25",span{"{w.name}"} span{class:"caption25","{w.host} · порт {w.port}"}}
+        div{class:"stack25 summary25",span{"{name}"} span{class:"caption25","{w.host} · порт {w.port}"}}
         if w.page==Page::Trust {
             span{class:"caption25","Скопируйте отпечаток ключа хоста из консоли провайдера. Не вводите пароль или содержимое закрытого ключа."}
             div{class:"stack25",label{class:"label25",r#for:"host-pin","Ожидаемый отпечаток SHA-256"}
@@ -577,15 +735,15 @@ fn trust(mut wizard: Signal<Wizard>) -> Element {
             span{class:"caption25","Нужен отпечаток ED25519. Сеть не используется до нажатия «Проверить VPS»."}
         }else if w.page==Page::Checking {
             div{id:"vps-busy",class:"line25",Svg{icon:Icon::Shield,size:20} span{"Проверяем ключ хоста и параметры VPS…"}}
-            if w.method==Login::RootPassword {
+            if w.method==Login::Password {
                 div{class:"caption25","Проверка ждёт входа в отдельном окне Windows OpenSSH. Её можно отменить."}
             }else{
                 div{class:"caption25","Можно отменить проверку. Пароль не запрашивается."}
             }
         }else{
             div{id:"host-pending",class:"line25",Svg{icon:Icon::Shield,size:20} span{"Формат верный. Ключ сервера ещё не сверен."}}
-            if w.method==Login::RootPassword {
-                div{class:"caption25","После сверки ED25519 Windows OpenSSH запросит пароль root в отдельном окне. Только проверка, без установки."}
+            if w.method==Login::Password {
+                div{class:"caption25","После сверки ED25519 Windows OpenSSH запросит пароль в отдельном окне. Только проверка, без установки."}
             }else{
                 span{class:"caption25","После сверки ED25519 подключимся с ключом id_ed25519. Проверим ОС, память, диск, Docker, каталоги и порты. Ничего не установим."}
             }
@@ -652,7 +810,7 @@ fn inspection(wizard: Signal<Wizard>) -> Element {
                 }
             }
             if w.verified_plan().is_some() {
-                if w.method==Login::RootPassword {
+                if w.method==Login::Password {
                     {consent_button(wizard, Consent::Reminder)}
                 }
                 if info.docker==Docker::Absent {
@@ -679,7 +837,7 @@ fn consent_button(mut wizard: Signal<Wizard>, choice: Consent) -> Element {
     let (id, checked, text) = match choice {
         Consent::Docker => ("docker-consent", w.docker_consent, "Разрешаю установку пакетов Docker и Compose"),
         Consent::Install => ("confirm-install", w.confirm_install, "Подтверждаю установку и публикацию трёх портов"),
-        Consent::Reminder => ("root-reminder", w.root_reminder, "Напомнить, как сменить пароль root вручную"),
+        Consent::Reminder => ("root-reminder", w.root_reminder, "Предложить сменить пароль root после установки"),
     };
     rsx! {
         button{id:id,role:"checkbox",aria_checked:if checked{"true"}else{"false"},class:"button consent29",
@@ -805,13 +963,13 @@ fn import_invitation(mut wizard: Signal<Wizard>) {
         Err(_) => w.error = Some("Не удалось прочитать приглашение. Скопируйте его целиком."),
     }
 }
-fn installation(wizard: Signal<Wizard>) -> Element {
+fn installation(mut wizard: Signal<Wizard>) -> Element {
     let w = wizard.read();
     rsx! {
         if w.page==Page::Installing {
             h1{id:"install-busy",class:"h25",role:"status",tabindex:"-1","Устанавливаем Vorkiri…"}
             span{class:"caption25","Настройка сервера и проверка доступа могут занять несколько минут."}
-            if w.method==Login::RootPassword {
+            if w.method==Login::Password {
                 span{class:"caption25","Запросы на вход появятся в отдельном окне Windows OpenSSH."}
             }
         }else if w.page==Page::Failed {
@@ -820,6 +978,30 @@ fn installation(wizard: Signal<Wizard>) -> Element {
             span{class:"caption25","На VPS могли остаться изменения. Проверьте их в консоли провайдера. Перед новой попыткой потребуется повторная проверка."}
         }else if w.receipt.is_some() {
             h1{class:"h25","Сервер готов"}
+            if w.method==Login::Password && w.user=="root" && w.root_reminder {
+                div{id:"root-guidance",class:"stack25",
+                    span{class:"caption25","Сменить первоначальный пароль root от хостера?"}
+                    div{class:"line25",
+                        button{id:"root-how",class:"button action29",aria_expanded:if w.show_password_steps{"true"}else{"false"},
+                            onclick:move |_| {
+                                let mut state=wizard.write();
+                                if state.page==Page::Installed && state.root_reminder { state.show_password_steps = !state.show_password_steps; }
+                            },if w.show_password_steps {"Скрыть инструкцию"}else{"Как сменить пароль"}}
+                        button{id:"root-later",class:"button ghost",onclick:move |_| {
+                            let mut state=wizard.write();
+                            if state.page==Page::Installed { state.root_reminder=false; state.show_password_steps=false; }
+                        },"Позже"}
+                    }
+                    if w.show_password_steps {
+                        div{id:"root-steps",class:"stack25 caption25 summary25",
+                            span{"1. Откройте консоль восстановления в панели хостера. Проверьте, не используют ли другие программы старый пароль."}
+                            span{"2. В консоли под root выполните passwd и дважды введите новый пароль. Не вводите его в Vorkiri."}
+                            span{"3. Пока не закрывайте консоль. В новом сеансе SSH войдите на тот же сервер и порт с новым паролем, без ключа и агента."}
+                            span{"Если войти не удалось, восстановите доступ через открытую консоль. Повторно устанавливать Vorkiri не нужно."}
+                        }
+                    }
+                }
+            }
             span{class:"caption25","Оба кода секретные. Сохраните их до входа. Каждое копирование заменяет содержимое буфера обмена."}
             div{class:"stack25",
                 button{id:"copy-owner",class:"button action29",onclick:move |_|copy_pass(wizard,true),"Скопировать код владельца"}
@@ -828,9 +1010,6 @@ fn installation(wizard: Signal<Wizard>) -> Element {
             div{class:"stack25",
                 button{id:"copy-friend",class:"button action29",onclick:move |_|copy_pass(wizard,false),"Скопировать приглашение для друга"}
                 span{class:"caption25","Передайте лично. Другу нужно выбрать «Присоединиться по приглашению»."}
-            }
-            if w.method==Login::RootPassword && w.root_reminder {
-                div{id:"root-guidance",class:"caption25 summary25","Пароль root не менялся. Для смены выполните passwd в консоли провайдера. Не закрывая её, проверьте новый пароль в отдельном сеансе SSH."}
             }
         }
     }
@@ -1118,6 +1297,35 @@ mod tests {
             pos(&doc, "#setup-error");
         }
     }
+    #[tokio::test(flavor = "current_thread")]
+    async fn server32_explicit_host_preview_before_login() {
+        let mut doc = open((900, 560));
+        click(&mut doc, "#create-server");
+        pos(&doc, "#vps-login");
+        assert_eq!(visible_text(&doc, "#setup-next"), "Получить отпечаток");
+        paste(&mut doc, "#vps-host", "127.0.0.1");
+        assert!(doc.inner.query_selector("#check-vps").unwrap().is_none());
+        click(&mut doc, "#root-key");
+        click(&mut doc, "#setup-next");
+        pos(&doc, "#host-pin");
+        click(&mut doc, "#setup-back");
+        click(&mut doc, "#root-pass");
+        assert_eq!(visible_text(&doc, "#setup-next"), "Получить отпечаток");
+    }
+    #[test]
+    fn server32_provider_defaults_and_login() {
+        let mut w = Wizard { page: Page::Details, host: "192.0.2.31".into(), ..Wizard::new() };
+        assert_eq!(w.port, "22");
+        assert!(w.method == Login::Password);
+        assert_eq!(w.target().unwrap().user, "root");
+        assert_eq!(w.target().unwrap().method, Method::Password);
+        for bad in ["", "-o", "a b", "a@b", "bad\n"] {
+            w.user = bad.into();
+            assert!(w.target().is_err());
+        }
+        w.user = "ubuntu".into();
+        assert_eq!(w.target().unwrap().user, "ubuntu");
+    }
     #[test]
     fn server25_validation_and_reset() {
         let mut f = Wizard::new();
@@ -1220,7 +1428,7 @@ mod tests {
         assert!(matches!(rx.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Closed)));
         assert!(f.page == Page::Trust && f.pending.is_none() && f.fingerprint.is_empty());
         f.back();
-        f.method = Login::RootPassword;
+        f.method = Login::Password;
         f.advance().unwrap();
         f.fingerprint = format!("SHA256:{}", STANDARD_NO_PAD.encode([9; 32]));
         f.advance().unwrap();
@@ -1407,15 +1615,66 @@ mod tests {
         Receipt { pin, owner: "fixture-owner-only".into(), friend: "fixture-friend-only".into() }
     }
     #[tokio::test(flavor = "current_thread")]
+    async fn server32_optional_password_offer_after_success_only() {
+        fn seeded(mode: u8) -> Element {
+            let state = use_signal(|| {
+                let mut w = Wizard { page: Page::Installing, root_reminder: mode != 1, ..Wizard::new() };
+                if mode == 2 {
+                    w.method = Login::RootKey;
+                }
+                if mode == 3 {
+                    w.user = "ubuntu".into();
+                }
+                let ticket = w.ticket.clone();
+                w.finish_install(&ticket, if mode == 4 { Err("test") } else { Ok(sample_receipt("invalid".into())) });
+                w
+            });
+            screen(state)
+        }
+        for mode in 1..=4 {
+            let doc = build((760, 540), VirtualDom::new_with_props(seeded, mode));
+            assert!(doc.inner.query_selector("#root-guidance").unwrap().is_none());
+        }
+        for size in [(504, 391), (760, 540), (900, 560), (1280, 800)] {
+            let mut doc = build(size, VirtualDom::new_with_props(seeded, 0));
+            assert!(visible_text(&doc, "#root-guidance").contains("Сменить"));
+            assert!(doc.inner.query_selector("#root-steps").unwrap().is_none());
+            click(&mut doc, "#root-how");
+            // Short windows scroll inside the setup pane. Check both ends of the guidance.
+            let pane = doc.inner.query_selector("#setup-pane").unwrap().unwrap();
+            let steps = doc.inner.query_selector("#root-steps").unwrap().unwrap();
+            let node = doc.inner.get_node(steps).unwrap();
+            let help = node.text_content();
+            let top = node.absolute_position(0., 0.).y;
+            assert!(top > 0. && top < pos(&doc, ".foot25").1 && node.final_layout.scroll_width() <= 1.);
+            let height = node.final_layout.size.height;
+            doc.inner.scroll_node_by(pane, 0., -2000.);
+            refresh(&mut doc);
+            let footer = doc.inner.query_selector(".foot25").unwrap().unwrap();
+            assert!(
+                doc.inner.get_node(steps).unwrap().absolute_position(0., 0.).y + height
+                    <= doc.inner.get_node(footer).unwrap().absolute_position(0., 0.).y
+            );
+            doc.inner.scroll_node_by(pane, 0., 2000.);
+            refresh(&mut doc);
+            for hint in ["passwd", "не закрывайте", "без ключа", "другие программы"]
+            {
+                assert!(help.contains(hint), "{hint}");
+            }
+            assert!(doc.inner.query_selector("input").unwrap().is_none());
+            click(&mut doc, "#root-later");
+            assert!(doc.inner.query_selector("#root-guidance").unwrap().is_none());
+            pos(&doc, "#copy-owner");
+            pos(&doc, "#copy-friend");
+            pos(&doc, "#enter-owner");
+        }
+    }
+    #[tokio::test(flavor = "current_thread")]
     async fn server29_native_receipt_and_invite_privacy() {
         fn seeded() -> Element {
             let state = use_signal(|| {
-                let mut w = Wizard {
-                    page: Page::Installing,
-                    method: Login::RootPassword,
-                    root_reminder: true,
-                    ..Wizard::new()
-                };
+                let mut w =
+                    Wizard { page: Page::Installing, method: Login::Password, root_reminder: true, ..Wizard::new() };
                 w.back();
                 let ticket = w.ticket.clone();
                 w.finish_install(&Rc::new(()), Err("stale"));
@@ -1462,18 +1721,112 @@ mod tests {
     }
     #[tokio::test(flavor = "current_thread")]
     async fn server29_password_external_only() {
-        let mut doc = open((900, 560));
-        click(&mut doc, "#create-server");
-        paste(&mut doc, "#vps-name", "Test");
-        paste(&mut doc, "#vps-host", "host.example");
-        click(&mut doc, "#root-pass");
+        fn seeded() -> Element {
+            let state = use_signal(|| {
+                let mut w = Wizard { host: "192.0.2.31".into(), page: Page::Details, ..Wizard::new() };
+                let (t, ticket, _rx) = w.begin_preview().unwrap();
+                w.finish_preview(&ticket, t, Ok(("192.0.2.31".parse().unwrap(), [7; 32])));
+                w
+            });
+            screen(state)
+        }
+        for size in [(504, 391), (760, 540), (900, 560), (1280, 800)] {
+            let mut doc = build(size, VirtualDom::new(seeded));
+            assert_eq!(visible_text(&doc, "#host-digest"), format!("SHA256:{}", STANDARD_NO_PAD.encode([7; 32])));
+            let node = doc.inner.get_node(doc.inner.query_selector("#host-digest").unwrap().unwrap()).unwrap();
+            assert!(node.final_layout.scroll_width() <= 1., "digest clipped at {size:?}");
+            pos(&doc, "#check-vps");
+            assert!(visible_text(&doc, ".box25").contains("Windows OpenSSH"));
+            assert!(doc.inner.query_selector("#root-reminder").unwrap().is_none());
+            assert!(doc.inner.query_selector("input").unwrap().is_none());
+            click(&mut doc, "#check-vps");
+            pos(&doc, "#host-digest");
+            if size.0 > 504 {
+                click(&mut doc, "#confirm-host");
+                pos(&doc, "#confirm-host[aria-checked=true]");
+                click(&mut doc, "#confirm-host");
+                pos(&doc, "#confirm-host[aria-checked=false]");
+            }
+            click(&mut doc, "#setup-back");
+            pos(&doc, "#vps-host");
+            assert!(doc.inner.query_selector("#host-digest").unwrap().is_none());
+        }
+    }
+    #[test]
+    fn server32_cancel_edit_and_key_change_block_login() {
+        let mut w = Wizard { page: Page::Details, host: "192.0.2.31".into(), ..Wizard::new() };
+        let ip = w.host.parse().unwrap();
+        let (old, stale, mut rx) = w.begin_preview().unwrap();
+        assert!(w.begin_preview().is_err() && w.dispatch().is_none());
+        w.back();
+        assert!(matches!(rx.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Closed)));
+        let (target, ticket, _rx) = w.begin_preview().unwrap();
+        w.finish_preview(&stale, old, Ok((ip, [1; 32])));
+        assert!(w.page == Page::Fetching && w.preview.is_none());
+        w.finish_preview(&ticket, target, Ok((ip, [2; 32])));
+        assert!(w.dispatch().is_none());
+        w.preview.as_mut().unwrap().confirmed = true;
+        w.port = "2222".into();
+        assert!(w.dispatch().is_none());
+        w.port = "22".into();
+        let (mut flow, id, _cancel) = w.dispatch().unwrap();
+        assert!(w.dispatch().is_none());
+        assert!(flow.verify_host(&id, [3; 32]).is_err());
+        w.back();
+        assert!(w.page == Page::Details && w.preview.is_none() && w.report.is_none());
+        let (t, ticket, _rx) = w.begin_preview().unwrap();
+        w.finish_preview(&ticket, t, Err("Нет ответа"));
+        assert!(w.page == Page::Details && w.error.is_some() && w.preview.is_none());
+    }
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "requires a private desktop and an independently pinned disposable loopback VPS"]
+    async fn server32_password_loopback() {
+        assert_eq!(std::env::var("VK_AUTHORIZED_PREFLIGHT").as_deref(), Ok("one-read-only-loopback"));
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).unwrap();
+        let (port, pin) = line.trim().split_once(' ').unwrap();
+        let port = port.parse::<u16>().unwrap();
+        assert!(port >= 1024 && pin.starts_with("SHA256:") && pin.len() == 50);
+        fn seeded(port: u16) -> Element {
+            let state = use_signal(|| Wizard { page: Page::Details, port: port.to_string(), ..Wizard::new() });
+            screen(state)
+        }
+        let mut doc = build((900, 560), VirtualDom::new_with_props(seeded, port));
+        paste(&mut doc, "#vps-host", "127.0.0.1");
         click(&mut doc, "#setup-next");
-        paste(&mut doc, "#host-pin", &format!("SHA256:{}", STANDARD_NO_PAD.encode([7; 32])));
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(50);
+        for busy in ["#fetching-host", "#vps-busy"] {
+            while doc.inner.query_selector(busy).unwrap().is_some() {
+                assert!(tokio::time::Instant::now() < deadline);
+                tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                refresh(&mut doc);
+            }
+            if doc.inner.query_selector("#setup-error").unwrap().is_some() {
+                panic!("{}", visible_text(&doc, "#setup-error"));
+            }
+            if busy == "#fetching-host" {
+                assert!(visible_text(&doc, "#host-digest") == pin);
+                assert!(doc.inner.query_selector("input").unwrap().is_none());
+                click(&mut doc, "#confirm-host");
+                click(&mut doc, "#check-vps");
+                pos(&doc, "#vps-busy");
+            }
+        }
+        assert!(visible_text(&doc, "#check-result").contains("проверка пройдена"));
+        pos(&doc, "#plan-profile");
         click(&mut doc, "#setup-next");
-        pos(&doc, "#check-vps");
-        assert!(visible_text(&doc, ".box25").contains("Windows OpenSSH"));
-        assert!(doc.inner.query_selector("#root-reminder").unwrap().is_none());
-        assert!(doc.inner.query_selector("input").unwrap().is_none());
+        pos(&doc, "#install-plan");
+        let pane = doc.inner.query_selector("#setup-pane").unwrap().unwrap();
+        doc.inner.scroll_node_by(pane, 0., -2000.);
+        refresh(&mut doc);
+        pos(&doc, "#root-reminder[aria-checked=true]");
+        click(&mut doc, "#root-reminder");
+        pos(&doc, "#root-reminder[aria-checked=false]");
+        pos(&doc, "#confirm-install[aria-checked=false]");
+        click(&mut doc, "#setup-back");
+        click(&mut doc, "#setup-back");
+        pos(&doc, "#vps-login");
+        println!("LOOPBACK_PASSWORD_UI_PIN_OK READONLY_REPORT_PLAN_BACK_OK");
     }
     #[tokio::test(flavor = "current_thread")]
     async fn server29_native_busy_and_failure() {
@@ -1493,7 +1846,7 @@ mod tests {
         w.finish_install(&ticket, Err("controlled failure"));
         assert!(w.page == Page::Failed && w.error == Some("controlled failure"));
         w.back();
-        assert!(w.page == Page::Trust && w.report.is_none() && w.error.is_none());
+        assert!(w.page == Page::Details && w.report.is_none() && w.error.is_none());
     }
     #[tokio::test(flavor = "current_thread")]
     async fn guest27_invitation_first_and_local_disclosure() {

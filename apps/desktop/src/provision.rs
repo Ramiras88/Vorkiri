@@ -405,7 +405,7 @@ fn pinned_command(t: &Target, ip: IpAddr, file: &PinnedFile) -> Check<Command> {
     session_command(t, ip, file, "sh -se")
 }
 fn session_command(t: &Target, ip: IpAddr, file: &PinnedFile, remote: &'static str) -> Check<Command> {
-    if !t.valid() || (t.method == Method::Password && t.user != "root") {
+    if !t.valid() || t.user.len() > 64 || (remote == RUNNER && t.user != "root") {
         return Err(INVALID);
     }
     let mut cmd = base_command(
@@ -427,9 +427,8 @@ fn session_command(t: &Target, ip: IpAddr, file: &PinnedFile, remote: &'static s
     cmd.arg(remote);
     Ok(cmd)
 }
-async fn inspect(mut flow: Provision, id: AttemptId) -> Check<Inspection> {
-    let t = flow.target();
-    if !t.valid() || flow.phase() != Phase::VerifyingHost {
+async fn resolve_target(t: &Target) -> Check<IpAddr> {
+    if !t.valid() || t.user.len() > 64 {
         return Err(INVALID);
     }
     // Resolve once. Never pass a range, alias, option or list of hosts to OpenSSH.
@@ -437,21 +436,49 @@ async fn inspect(mut flow: Provision, id: AttemptId) -> Check<Inspection> {
     if ip.is_unspecified() || ip.is_multicast() || ip == IpAddr::V4(std::net::Ipv4Addr::BROADCAST) {
         return Err(HOST);
     }
+    Ok(ip)
+}
+
+/// First contact only. The result is untrusted until compared out of band.
+pub(crate) async fn preview_host(t: &Target) -> Check<(IpAddr, [u8; 32])> {
+    timeout(Duration::from_secs(14), async {
+        let ip = resolve_target(t).await?;
+        let blob = observe(ip, t).await?;
+        Ok((ip, ed25519_host_digest(&blob).ok_or(HOST)?))
+    })
+    .await
+    .map_err(|_| HOST)?
+}
+
+async fn inspect(mut flow: Provision, id: AttemptId, preview_ip: Option<IpAddr>) -> Check<Inspection> {
+    let t = flow.target();
+    if !t.valid() || flow.phase() != Phase::VerifyingHost {
+        return Err(INVALID);
+    }
+    // Use the address shown to the operator. Re-read the host key before any login.
+    let ip = match preview_ip {
+        Some(ip) => ip,
+        None => resolve_target(t).await?,
+    };
     let blob = observe(ip, t).await?;
     let observed = ed25519_host_digest(&blob).ok_or(HOST)?;
     flow.verify_host(&id, observed).map_err(|_| MISMATCH)?;
     let file = PinnedFile::new(&blob)?;
     let cmd = pinned_command(flow.target(), ip, &file)?;
-    let output = bounded(cmd, Some(INSPECT), LOGIN).await?;
+    let error = match flow.target().method {
+        Method::Password => "Проверьте логин, пароль и разрешение входа по паролю на VPS.",
+        Method::Key => LOGIN,
+    };
+    let output = bounded(cmd, Some(INSPECT), error).await?;
     let binding = match ip {
         IpAddr::V4(ip) => Some(Binding { ip, blob, attempt: id.clone(), target: flow.target().clone() }),
         _ => None,
     };
     parse_report(flow, &id, &output, binding)
 }
-pub async fn check(flow: Provision, id: AttemptId) -> Check<Inspection> {
+pub async fn check(flow: Provision, id: AttemptId, preview_ip: Option<IpAddr>) -> Check<Inspection> {
     let seconds = if flow.target().method == Method::Password { 120 } else { 22 };
-    timeout(Duration::from_secs(seconds), inspect(flow, id))
+    timeout(Duration::from_secs(seconds), inspect(flow, id, preview_ip))
         .await
         .map_err(|_| "Время проверки истекло. Повторите вручную.")?
 }
@@ -745,6 +772,18 @@ mod tests {
         let report = report(flow, &id, b"VK1 ubuntu 24.04 x86_64 0 root 2233 1 961 600 6500 0 0 ready").unwrap();
         assert!(report.plan().is_some());
         assert!(!report.installable());
+    }
+    #[test]
+    fn server32_named_password_login_is_inspection_only() {
+        let t = Target { user: "ubuntu".into(), method: Method::Password, ..target() };
+        let ip = "192.0.2.31".parse().unwrap();
+        let file = PinnedFile::create().unwrap();
+        let cmd = pinned_command(&t, ip, &file).expect("provider login");
+        assert!(cmd.as_std().get_args().any(|a| a == "ubuntu"));
+        assert!(session_command(&t, ip, &file, RUNNER).is_err());
+        let facts = LINE.replace("0 root", "1000 ubuntu");
+        let info = checked(t, &facts).unwrap();
+        assert!(info.plan().is_none() && !info.installable());
     }
     #[test]
     fn public_key_shape_and_strict_child() {

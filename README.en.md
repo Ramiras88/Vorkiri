@@ -46,7 +46,7 @@ The setup wizard uses Russian labels. If you already have a Friend invitation, s
 
 Before you start, check the following:
 
-- **Windows:** OpenSSH Client and direct access to the VPS. The usual sign-in method is `root` with the default `id_ed25519` key, usable without a passphrase prompt. The wizard does not use your SSH agent or SSH configuration.
+- **Windows:** OpenSSH Client and direct access to the VPS. Use the provider-issued root password if supported, or `id_ed25519` without a passphrase prompt. The wizard does not use your SSH agent or SSH configuration.
 - **VPS:** Ubuntu 24.04 x64 with a public IPv4 address, provider console access, systemd, Python 3 and `python3-cryptography`. Use an empty, running Docker engine with Compose v2, or a clean system where you separately authorize installation of the Ubuntu Docker and Compose packages. That option needs access to Ubuntu package repositories.
 - **Capacity:** At least one vCPU and 4096 MiB free on the filesystems holding `/opt` and `/var/lib/docker`. Leave extra space for files and backups. The wizard checks both total RAM and currently available RAM (`MemAvailable`).
 - **Connectivity:** Keep the SSH port accessible to you. The Vorkiri gateway needs TCP 18443. LiveKit needs TCP 7881 and UDP 7882. These ports must be free on the VPS and allowed by your provider's firewall. The wizard checks local port use, not external reachability.
@@ -58,12 +58,14 @@ Before you start, check the following:
 
 These are planning thresholds, not performance guarantees. The wizard tries Standard first, then Lite. If neither fits, it blocks installation.
 
-1. In the **provider's console**, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. Copy only the `SHA256:…` fingerprint of the VPS host key. This is not your personal SSH key.
-2. Select **«Создать свой сервер»** (Create your own server). Enter a name, public IPv4 address and SSH port. Choose **«Ключ SSH»** (SSH key), then **«Далее»** (Next). Paste the fingerprint and click **«Далее»** again. This checks the format only.
-3. Click **«Проверить VPS»** (Check VPS). The wizard compares the host key before authentication and inspects the server without installing anything. If the key differs, stop and verify it independently with the provider.
+1. Select **«Создать свой сервер»** (Create your own server). Enter the public IPv4 address and SSH port. The Beta 32 source defaults to password login, `root` and port `22`. Other usernames allow inspection only. Select **«Получить отпечаток»** (Get fingerprint).
+2. Compare the entire ED25519 `SHA256:…` fingerprint with the provider panel or `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` in the provider console. Confirm only an exact match. For SSH key login or the published Beta 31 build, select the method, click **«Далее»** and paste the fingerprint manually.
+3. Click **«Проверить VPS»** (Check VPS). The wizard checks the host key again before authentication and inspects the server without installing anything. Stop if the key differs.
 4. Open **«План установки»** (Installation plan). Review the address, resources and ports. If Docker is absent, package installation requires separate consent. Only if you agree, select **«Подтверждаю установку и публикацию трёх портов»** (Confirm installation and exposure of three ports), then click **«Установить на VPS»** (Install on VPS). Keep the client open.
 
-Installation requires `root` over IPv4. The **«С sudo»** option does not verify elevated privileges. If using **«Пароль root»** instead of a key, enter the password only in the separate Windows OpenSSH window. Cancel if no prompt appears. Vorkiri does not change the root password.
+Installation requires `root` over IPv4. If you chose password login, enter the password only in the separate Windows OpenSSH window. Cancel if that prompt does not appear. Expect a second prompt for installation. SSH key login does not ask for a password.
+
+After successful setup with a root password, Beta 32 offers **«Как сменить пароль»** (instructions) or **«Позже»** (later) unless you opt out in the plan. Change the password outside Vorkiri in the provider console. Keep that console open until you verify the new password in a separate SSH session without a key or agent.
 
 The wizard rechecks the VPS and verifies the archive on both machines. It creates the project in `/opt/vorkiri`, sets up two accounts and checks the first local backup before publishing the ports. Docker creates networks and port mappings. PostgreSQL and the application API stay internal. The client checks both accounts over mutual TLS (mTLS) and verifies shared channels. The wizard does not change the provider firewall, host SSH or host nginx settings.
 
@@ -94,7 +96,7 @@ The client connects directly by default. To use an existing SOCKS5 proxy for Vor
 
 The documented temporary VPS test covered Lite with Docker already installed and root SSH key access. It exercised both accounts, local backups and rollback. In a separate clean Ubuntu 24.04 VM, the setup protocol installed Docker and Compose, deployed Standard and verified both roles over mTLS before and after reboot. An accelerated timer created a second backup. A separate PostgreSQL restore matched ten tables and a test attachment.
 
-In a second drill, both accounts signed in to an isolated API on restored data. Using retained device keys, the test client decrypted a history message, a 16 KiB attachment and a new reply. Server certificates were kept separately. A database backup cannot replace lost device keys. This does not verify Internet access, SSH password login, a full daily cycle or a two-PC call. See the [acceptance checklist](tests/lab/server-setup/README.md).
+In a second drill, both accounts signed in to an isolated API on restored data. Using retained device keys, the test client decrypted a history message, a 16 KiB attachment and a new reply. Server certificates were kept separately. A database backup cannot replace lost device keys. Separate password-only Ubuntu VMs covered the Beta 32 Windows OpenSSH wizard through plan review and the server installation protocol. This does not verify the entire Windows installer flow, Internet access, a full daily cycle or a two-PC call. See the [acceptance checklist](tests/lab/server-setup/README.md).
 
 ## Source and development
 
