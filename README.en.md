@@ -4,12 +4,14 @@
 
 **Voice rooms and chat for friends on your own server.** Talk, share your screen and exchange files. One person sets up the server from Windows. Everyone else connects with an invitation.
 
-> **Source code only.** Windows installers are still being tested. [Build information](#source-and-development)
+**[Beta 31 for Windows 11 x64](https://github.com/Ramiras88/Vorkiri/releases/tag/v0.1.0.31)** · [SHA-256 checksums](https://github.com/Ramiras88/Vorkiri/releases/download/v0.1.0.31/SHA256SUMS) · [Build information](#source-and-development)
+
+Choose one installer. Both are unsigned. If you already have Owner, use the Owner installer to update it.
 
 | What would you like to do? | Edition | What you need |
 |---|---|---|
-| [Connect to a server](#connect-to-a-server) | Client | An invitation from the owner |
-| [Create a server](#set-up-a-server-from-windows) | Owner | A new Ubuntu 24.04 x64 VPS |
+| [Connect to a server](#connect-to-a-server) | [Download Client](https://github.com/Ramiras88/Vorkiri/releases/download/v0.1.0.31/Vorkiri-Client-0.1.0.31-x64-Setup.exe) | An invitation from the owner |
+| [Create a server](#set-up-a-server-from-windows) | [Download Owner](https://github.com/Ramiras88/Vorkiri/releases/download/v0.1.0.31/Vorkiri-Owner-0.1.0.31-x64-Setup.exe) | A new Ubuntu 24.04 x64 VPS with access to Docker Hub |
 
 [FAQ](FAQ.md) · [Русский](README.md)
 
