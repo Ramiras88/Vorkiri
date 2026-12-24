@@ -1,6 +1,6 @@
 # Vorkiri
 
-[![Beta 0.1.0.30](docs/preview/version.png)](CHANGELOG.md) ![Windows 11 x64](docs/preview/platform.png) [![AGPL-3.0-or-later](docs/preview/license.png)](LICENSE)
+[![Beta 0.1.0.31](docs/preview/version.png)](CHANGELOG.md) ![Windows 11 x64](docs/preview/platform.png) [![AGPL-3.0-or-later](docs/preview/license.png)](LICENSE)
 
 **Voice rooms and chat for friends on your own server.** Talk, share your screen and exchange files. One person sets up the server from Windows. Everyone else connects with an invitation.
 
@@ -36,7 +36,7 @@
 
 [Owner guide](OWNER.md) · [Connection guide](GUEST.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 
-The experimental wizard requires a compatible Windows x64 client and a matching `vorkiri-server.tar.gz` next to the executable. Use **Vorkiri Client** for invitations or **Vorkiri Owner** to include the server archive in the Windows installation. Both install the same app. Neither installer connects to your VPS. Building the client alone does not produce that archive. Use a new, dedicated VPS only. A normal installation is permanent, not a trial or an upgrade.
+Beta 31 requires outbound access to Docker Hub from the VPS. Third-party images are pulled by digest on the server, not shipped in the installer. The experimental wizard requires a compatible Windows x64 client and a matching `vorkiri-server.tar.gz` next to the executable. Use **Vorkiri Client** for invitations or **Vorkiri Owner** to include the server archive in the Windows installation. Both install the same app. Neither installer connects to your VPS. Building the client alone does not produce that archive. Use a new, dedicated VPS only. A normal installation is permanent, not a trial or an upgrade.
 
 ## Set up a server from Windows
 

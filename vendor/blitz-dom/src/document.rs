@@ -216,9 +216,6 @@ impl BaseDocument {
                 //     }),
                 // };
                 let mut font_ctx = FontContext::default();
-                font_ctx
-                    .collection
-                    .register_fonts(Blob::new(Arc::new(crate::BULLET_FONT) as _), None);
                 // Sivryn patch: fonts the app bundles (see bundled_fonts.rs).
                 for font in crate::bundled_fonts::all() {
                     font_ctx.collection.register_fonts(Blob::new(Arc::new(font) as _), None);

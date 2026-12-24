@@ -468,8 +468,8 @@ const PACKAGE: &str = "Комплект сервера отсутствует и
 const FAILED: &str =
     "Установка не подтверждена. Проверьте состояние VPS перед повтором. Не удаляйте существующие данные.";
 const CHANGED: &str = "Условия на VPS изменились или Docker не пуст. Повторите проверку на выделенном сервере.";
-const ARCHIVE_LEN: u64 = 223925713;
-const ARCHIVE_SHA: &str = "c1a9b9a54e9d3f61a760a6268a67f29ba0d042fd502e944f8dc5bf7cad63e8cd";
+const ARCHIVE_LEN: u64 = 5510748;
+const ARCHIVE_SHA: &str = "266fc5f6f1fcc3ecceaceae8545f8ac4933e52c08dbe7c8572c8031f3f02e1b7";
 fn archive_path() -> Check<PathBuf> {
     Ok(std::env::current_exe().map_err(|_| PACKAGE)?.with_file_name("vorkiri-server.tar.gz"))
 }

@@ -5,6 +5,7 @@ import io
 import os
 from pathlib import Path, PureWindowsPath
 import re
+import stat
 import subprocess
 import sys
 import zipfile
@@ -21,9 +22,13 @@ ASSETS = {
     'legal23/Fonts/OFL.txt': 'apps/desktop/assets/fonts/OFL.txt',
     'legal23/Fonts/TWEMOJI-LICENSE.txt': 'apps/desktop/assets/fonts/TWEMOJI-LICENSE.txt',
 }
-FILES = ('Vorkiri.exe', 'Source.zip', 'legal23/DEPENDENCIES.txt', *ASSETS)
+BASE_FILES = ('Vorkiri.exe', 'Source.zip', 'legal23/DEPENDENCIES.txt', *ASSETS)
 SERVER = 'vorkiri-server.tar.gz'
-OWNER_FILES = FILES + (SERVER,)
+NOTICES = 'Third-Party-Licenses.zip'
+FILES = BASE_FILES + (NOTICES,)
+OWNER_FILES = BASE_FILES + (SERVER, NOTICES)
+NOTICE_DOCUMENTS = {'Packages.tsv', 'LICENSE', 'rtc/ffmpeg/COPYING.LGPLv2.1',
+                    'rtc/openh264/LICENSE', 'rtc/webrtc/LICENSE', 'rtc/LiveKit/LICENSE.md'}
 
 
 def require(ok, message):
@@ -47,11 +52,34 @@ def server_archive(files, path):
     return data
 
 
+def notices_archive(path, expected):
+    require(path.is_file() and not path.is_symlink(), 'missing notices archive')
+    data = path.read_bytes()
+    require(sha(data) == expected, 'notices digest')
+    # Check the same bytes we stage. Even a correctly pinned Source.zip is not a notices bundle.
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            seen = set()
+            for entry in z.infolist():
+                name = entry.filename.removesuffix('/')
+                require(name.casefold() not in seen and entry.filename == entry.orig_filename
+                        and not re.search(r'[:\\]', name)
+                        and all(p and not p.endswith(('.', ' ')) for p in name.split('/'))
+                        and not stat.S_ISLNK(entry.external_attr >> 16), 'unsafe notices entry')
+                seen.add(name.casefold())
+            require(NOTICE_DOCUMENTS <= {i.filename for i in z.infolist() if i.file_size},
+                    'incomplete notices archive')
+            require(z.testzip() is None, 'damaged notices archive')
+    except zipfile.BadZipFile as exc:
+        raise ValueError('invalid notices archive') from exc
+    return data
+
+
 def manifest(pins):
     return ''.join(f'{pins[k]}  {k}\n' for k in sorted(pins)).encode('ascii')
 
 
-def parse(data, *, owner=False):
+def parse(data, *, owner=False, allow_legacy=False):
     expected = OWNER_FILES if owner else FILES
     pins = {}
     for row in data.decode('ascii').splitlines():
@@ -59,22 +87,28 @@ def parse(data, *, owner=False):
         require(re.fullmatch('[a-f0-9]{64}', digest) and name in expected, 'invalid release entry')
         require(name not in pins, 'duplicate release entry')
         pins[name] = digest
+    if allow_legacy and NOTICES not in pins:
+        expected = BASE_FILES + ((SERVER,) if owner else ())
     require(set(pins) == set(expected), 'incomplete release')
     return pins
 
 
 def previous(data, expected, *, owner=False):
     require(sha(data) == expected, 'previous release manifest changed')
-    return parse(data, owner=owner)
+    return parse(data, owner=owner, allow_legacy=True)
 
 
 def rule(releases):
     groups = []
-    for pins in releases:
-        checked = parse(manifest(pins), owner=SERVER in pins)
+    # Current Owner (if present) and Client always precede the pinned previous releases.
+    current_count = 2 if SERVER in releases[0] else 1
+    for index, pins in enumerate(releases):
+        checked = parse(manifest(pins), owner=SERVER in pins, allow_legacy=index >= current_count)
         checks = [f"Matches(Base, '{name}', '{digest}')" for name, digest in checked.items()]
         if SERVER not in checked:
             checks.insert(0, f"Absent(Base + '{SERVER}')")
+        if NOTICES not in checked:
+            checks.insert(0, f"Absent(Base + '{NOTICES}')")
         groups.append('(' + ' and\n    '.join(checks).replace('/', '\\') + ')')
     return ' or '.join(groups)
 
@@ -119,10 +153,11 @@ def client(path, expected, version):
     return data
 
 
-def build_payload(files, exe, rows, edition, server_path, old):
+def build_payload(files, exe, rows, edition, server_path, old, notices_path, notices_sha256):
     require(edition in ('client', 'owner') and (edition == 'owner') == (server_path is not None),
             'wrong server archive option for edition')
-    header = 'Rust dependencies (normal edges only). See NOTICE.txt and Source.zip for native components.\n'
+    notices = notices_archive(notices_path, notices_sha256)
+    header = f'Rust dependencies (normal edges only). See NOTICE.txt, {NOTICES} and Source.zip.\n'
     payload = {
         'Vorkiri.exe': exe,
         'Source.zip': archive(files),
@@ -134,11 +169,14 @@ def build_payload(files, exe, rows, edition, server_path, old):
     owner_notice = notice + '\nКомплект для Windows: Vorkiri Owner.\n'.encode()
     payload['NOTICE.txt'] = notice + '\nКомплект для Windows: Vorkiri Client.\n'.encode()
     client_pins = {k: sha(v) for k, v in payload.items()}
+    client_pins[NOTICES] = notices_sha256
     releases = [client_pins]
     if edition == 'owner':
         payload['NOTICE.txt'] = owner_notice
         payload[SERVER] = server_archive(files, server_path)
-        releases.insert(0, {**client_pins, 'NOTICE.txt': sha(owner_notice), SERVER: sha(payload[SERVER])})
+        owner_pins = {**client_pins, 'NOTICE.txt': sha(owner_notice), SERVER: sha(payload[SERVER])}
+        releases.insert(0, {k: owner_pins[k] for k in OWNER_FILES})
+    payload[NOTICES] = notices
     if old is not None:
         require(SERVER not in old and old['NOTICE.txt'] != sha(owner_notice), 'expected a plain previous release')
         releases.append(old)
@@ -152,9 +190,9 @@ def render(files, version, edition, releases, old_owner=None):
     if old_owner is not None:
         require(edition == 'owner' and len(releases) == 3, 'previous Owner requires previous Client')
         old_client = releases[-1]
-        require(set(old_owner) == set(OWNER_FILES) and set(old_client) == set(FILES)
+        require(set(old_owner) == set(old_client) | {SERVER}
                 and old_owner['NOTICE.txt'] != old_client['NOTICE.txt']
-                and all(old_owner[k] == old_client[k] for k in FILES if k != 'NOTICE.txt'),
+                and all(old_owner[k] == old_client[k] for k in old_client if k != 'NOTICE.txt'),
                 'previous Owner does not match previous Client')
         releases = [*releases, old_owner]
     lines = []
@@ -189,7 +227,8 @@ def package(a):
     if a.previous_owner:
         path, digest = a.previous_owner
         old_owner = previous(Path(path).read_bytes(), digest, owner=True)
-    payload, releases = build_payload(files, client(a.exe, a.sha256, version), rows, a.edition, a.server_archive, old)
+    payload, releases = build_payload(files, client(a.exe, a.sha256, version), rows, a.edition,
+                                      a.server_archive, old, a.notices, a.notices_sha256)
     pins = releases[0]
     text = render(files, version, a.edition, releases, old_owner)
     require(a.iscc.name.lower() == 'iscc.exe' and sha(a.iscc.read_bytes()) == a.compiler_sha256, 'compiler digest')
@@ -233,6 +272,8 @@ def arguments(argv=None):
     p.add_argument('--exe', type=Path, required=True)
     p.add_argument('--sha256', required=True)
     p.add_argument('--deps', type=Path, required=True)
+    p.add_argument('--notices', type=Path, required=True, help='reviewed Third-Party-Licenses.zip')
+    p.add_argument('--notices-sha256', required=True)
     p.add_argument('--work', type=Path, required=True)
     p.add_argument('--iscc', type=Path, required=True)
     p.add_argument('--compiler-sha256', required=True)

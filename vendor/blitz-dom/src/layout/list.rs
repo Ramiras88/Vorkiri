@@ -134,9 +134,9 @@ fn marker_for_style(list_style_type: ListStyleType, index: usize) -> Option<Mark
     })
 }
 
-// Override the font to our specific bullet font when rendering bullets
+// Vorkiri: use the Windows symbol font; do not ship a marker font.
 fn font_for_bullet_style(list_style_type: ListStyleType) -> Option<FontStack<'static>> {
-    let bullet_font = Some("Bullet, monospace, sans-serif".into());
+    let bullet_font = Some("Segoe UI Symbol, sans-serif".into());
     match list_style_type {
         ListStyleType::Disc
         | ListStyleType::Circle

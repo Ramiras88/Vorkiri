@@ -632,6 +632,18 @@ const TEXTS: &[(&str, &str, &str, &str)] = &[
     // About
     ("about.media", "Medien", "Media", "Мультимедиа"),
     ("about.source", "Vorkiri-Quellcode", "Vorkiri source code", "Исходный код Vorkiri"),
+    (
+        "about.release_source",
+        "Quellcode dieser Version auf GitHub",
+        "Source for this build on GitHub",
+        "Исходники этой сборки на GitHub",
+    ),
+    (
+        "about.notices",
+        "Drittanbieter-Lizenzen öffnen (ZIP)",
+        "Open third-party notices (ZIP)",
+        "Открыть лицензии сторонних компонентов (ZIP)",
+    ),
     ("about.credits", "Lizenzen und Mitwirkende", "Licenses and credits", "Лицензии и благодарности"),
     (
         "about.unavailable",

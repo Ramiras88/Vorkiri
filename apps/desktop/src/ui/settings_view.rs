@@ -1266,9 +1266,13 @@ fn AboutPage() -> Element {
     }
 }
 
+const THIRD_PARTY_NOTICES: &str = "Third-Party-Licenses.zip";
+const RELEASE_SOURCE: &str = concat!("https://github.com/Ramiras88/Vorkiri/releases/tag/v", env!("VORKIRI_VERSION"));
+
 #[derive(Clone, Copy)]
 enum LocalDoc {
     Source,
+    Notices,
     License,
     Dependencies,
     Fonts,
@@ -1277,6 +1281,7 @@ impl LocalDoc {
     fn resolve(self, dir: &std::path::Path) -> Option<std::path::PathBuf> {
         let path = dir.join(match self {
             Self::Source => "Source.zip",
+            Self::Notices => THIRD_PARTY_NOTICES,
             Self::License => "legal23/AGPL-3.0.txt",
             Self::Dependencies => "legal23/DEPENDENCIES.txt",
             Self::Fonts => "legal23/Fonts",
@@ -1286,7 +1291,9 @@ impl LocalDoc {
             return None;
         }
         let valid = match self {
-            Self::Source => path.is_file() && canonical.extension()?.eq_ignore_ascii_case("zip"),
+            Self::Source | Self::Notices => {
+                path.is_file() && !path.is_symlink() && canonical.extension()?.eq_ignore_ascii_case("zip")
+            }
             Self::Fonts => path.join("OFL.txt").is_file() && path.join("TWEMOJI-LICENSE.txt").is_file(),
             _ => path.is_file() && canonical.extension()?.eq_ignore_ascii_case("txt"),
         };
@@ -1297,7 +1304,7 @@ fn open_local(state: AppState, doc: LocalDoc) {
     use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
     use windows::core::{HSTRING, w};
     let opened = std::env::current_exe().ok().and_then(|exe| doc.resolve(exe.parent()?)).is_some_and(|path| {
-        // SAFETY: user action, fixed local directory or text document, no command line.
+        // SAFETY: user action, fixed local document, archive or directory, no command line.
         unsafe {
             ShellExecuteW(None, w!("open"), &HSTRING::from(path.as_os_str()), None, None, SW_SHOWNORMAL).0 as isize > 32
         }
@@ -1317,7 +1324,14 @@ fn CreditsPage() -> Element {
                 div {class:"account-name","Vorkiri"}
                 div {"AGPL-3.0-or-later"}
                 div {class:"muted",{t("about.notice")}}
-                button {id:"license-text",class:"button small",onclick:move |_| open_local(state,LocalDoc::License),{t("about.license")}}
+                div { class: "net-row", style: "flex-wrap:wrap;",
+                    button {id:"license-text",class:"button small",onclick:move |_| open_local(state,LocalDoc::License),{t("about.license")}}
+                    button { id: "release-source", class: "button small",
+                        onclick: move |_| crate::files::open_link(RELEASE_SOURCE),
+                        {t("about.release_source")}
+                    }
+                }
+                div { class: "muted small", {RELEASE_SOURCE} }
             }
             div{class:"net-page",
                 h2 {class:"subsection",{t("about.original")}}
@@ -1325,6 +1339,11 @@ fn CreditsPage() -> Element {
                 button {id:"original-source",class:"button small", onclick:move |_|crate::files::open_link("https://github.com/RTBGG/Sivryn"), "github.com/RTBGG/Sivryn"}
             }
             h2 {class:"subsection",{t("about.components")}}
+            button { id: "third-party-notices", class: "button small",
+                onclick: move |_| open_local(state, LocalDoc::Notices),
+                {t("about.notices")}
+            }
+            div { class: "muted small", {THIRD_PARTY_NOTICES} }
             div {class:"muted small","Inter — SIL OFL 1.1 • Twemoji — CC BY 4.0 • Twemoji COLR — Apache 2.0"}
             div {class:"net-row",style:"flex-wrap:wrap;",
                 button {class:"button small",onclick:move |_|open_local(state,LocalDoc::Fonts),"Inter / Twemoji"}
@@ -1406,6 +1425,26 @@ mod device_tests {
             refresh(d);
         }
     }
+    #[test]
+    fn about_and_credits_local_archives_are_distinct() {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("vorkiri-credits-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let source = dir.join("Source.zip");
+        let notices = dir.join("Third-Party-Licenses.zip");
+        fs::write(&source, b"source").unwrap();
+        assert_eq!(LocalDoc::Notices.resolve(&dir), None);
+        fs::create_dir(&notices).unwrap();
+        assert_eq!(LocalDoc::Notices.resolve(&dir), None);
+        fs::remove_dir(&notices).unwrap();
+        fs::write(&notices, b"notices").unwrap();
+        assert_eq!(LocalDoc::Notices.resolve(&dir), Some(notices.clone()));
+        assert_eq!(LocalDoc::Source.resolve(&dir), Some(source.clone()));
+        fs::remove_file(source).unwrap();
+        assert_eq!(LocalDoc::Source.resolve(&dir), None);
+        fs::remove_file(notices).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
     #[tokio::test(flavor = "current_thread")]
     async fn brand23_about_and_credits() {
         fn about() -> Element {
@@ -1455,8 +1494,15 @@ mod device_tests {
                     && credits.contains("AGPL-3.0-or-later")
                     && credits.contains("Inter")
             );
-            for id in ["#original-source", "#license-text", "#dependencies"] {
-                assert!(rect(&d, id).2 > 30.);
+            assert!(credits.contains("Third-Party-Licenses.zip"));
+            assert!(credits.contains(&format!(
+                "https://github.com/Ramiras88/Vorkiri/releases/tag/v0.1.0.{}",
+                env!("VORKIRI_BUILD")
+            )));
+            for id in ["#original-source", "#license-text", "#dependencies", "#third-party-notices", "#release-source"]
+            {
+                let (x, _, width, height) = rect(&d, id);
+                assert!(x > 0. && width > 30. && height >= 28. && x + width <= w as f32, "{id} {x} {width} {height}");
             }
             click(&mut d, "#back-about");
             assert_eq!(text(&d), top);

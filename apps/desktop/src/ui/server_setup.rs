@@ -463,16 +463,20 @@ fn screen(mut wizard: Signal<Wizard>) -> Element {
                             }
                             div{class:"caption25",style:"padding:8px 8px 0;","{note}"}
                         }
-                        div{id:"setup-pane",class:"pane25",key:"{page_key}",
-                            {match page {
-                                Page::Details=>details(wizard),
-                                Page::Trust|Page::AwaitingHost|Page::Checking=>trust(wizard),
-                                Page::Report|Page::Plan=>inspection(wizard),
-                                Page::Installing|Page::Installed|Page::Failed=>installation(wizard),
-                                Page::Select|Page::Review=>select_profile(wizard),
-                                _=>rsx!{}
-                            }}
-                        }
+                        // A key on a static child doesn't reset Blitz's scroll offset. Make the
+                        // pane a keyed root; keep the rail and footer mounted across steps.
+                        {rsx! {
+                            div{key:"{page_key}",id:"setup-pane",class:"pane25",
+                                {match page {
+                                    Page::Details=>details(wizard),
+                                    Page::Trust|Page::AwaitingHost|Page::Checking=>trust(wizard),
+                                    Page::Report|Page::Plan=>inspection(wizard),
+                                    Page::Installing|Page::Installed|Page::Failed=>installation(wizard),
+                                    Page::Select|Page::Review=>select_profile(wizard),
+                                    _=>rsx!{}
+                                }}
+                            }
+                        }}
                     }
                     div{class:"line25 foot25",
                         if !matches!(page,Page::Installing|Page::Installed) {
@@ -639,6 +643,7 @@ fn inspection(wizard: Signal<Wizard>) -> Element {
             }
             div{class:"stack25 summary25",
                 span{"Новый проект в /opt/vorkiri"}
+                span{class:"caption25","После подтверждения VPS скачает из Docker Hub закреплённые версии Debian, PostgreSQL, nginx и LiveKit. Для сборки образа API и установки нужен доступ VPS к Docker Hub."}
                 span{class:"caption25","Создадим отдельные тома для данных и настроим ежедневное резервное копирование."}
                 span{class:"caption25","Опубликуем порты: 18443 TCP (шлюз mTLS), 7881 TCP и 7882 UDP (LiveKit). PostgreSQL и API останутся внутри сети проекта."}
                 span{class:"caption25","Windows подключится к VPS напрямую по SSH и mTLS. Настройки межсетевого экрана, SSH и nginx не меняем."}
@@ -1011,6 +1016,7 @@ mod tests {
             click(&mut doc, "#setup-next");
             pos(&doc, "#install-plan");
             let text = visible_text(&doc, "#setup-pane");
+            assert!(text.contains("Docker Hub") && text.contains("Debian"));
             for change in
                 ["/opt/vorkiri", "18443 TCP", "7881 TCP", "7882 UDP", "ежедневное", "тома", "Windows", "nginx"]
             {
@@ -1715,6 +1721,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn compact28_long_plan_scrolls_inside_fixed_controls() {
         let mut doc = report_screen((900, 560), "961 600 6505 0 0 absent");
+        let report_top = pos(&doc, "#check-result").1;
         click(&mut doc, "#setup-next");
         let back = pos(&doc, "#setup-back");
         let steps = pos(&doc, "#setup-steps");
@@ -1748,6 +1755,7 @@ mod tests {
         assert_eq!(back, pos(&doc, "#setup-back"));
         assert_eq!(steps, pos(&doc, "#setup-steps"));
         click(&mut doc, "#setup-back");
+        assert_eq!(pos(&doc, "#check-result").1, report_top, "plan scroll leaked into report");
         assert!(pos(&doc, "#check-result").1 > pos(&doc, ".bar25").1);
     }
     #[tokio::test(flavor = "current_thread")]

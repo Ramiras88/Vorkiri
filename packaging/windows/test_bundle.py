@@ -3,11 +3,20 @@ import unittest
 from contextlib import redirect_stderr
 from io import BytesIO, StringIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 import bundle as b
 
 SERVER = 'vorkiri-server.tar.gz'
+NOTICES = 'Third-Party-Licenses.zip'
+DOCUMENTS = ('Packages.tsv', 'LICENSE', 'rtc/ffmpeg/COPYING.LGPLv2.1', 'rtc/openh264/LICENSE',
+             'rtc/webrtc/LICENSE', 'rtc/LiveKit/LICENSE.md')
+
+
+def owner_pins(client, notice, server):
+    pins = {**client, 'NOTICE.txt': notice, SERVER: server}
+    return {k: pins[k] for k in b.OWNER_FILES if k in pins}
 
 
 def accepts(rule, installed):
@@ -15,8 +24,9 @@ def accepts(rule, installed):
     for group in rule.split(' or '):
         checks = []
         for term in group[1:-1].split(' and\n    '):
-            if term == f"Absent(Base + '{SERVER}')":
-                checks.append(SERVER not in installed)
+            absent = re.fullmatch(r"Absent\(Base \+ '([^']+)'\)", term)
+            if absent:
+                checks.append(absent[1] not in installed)
             else:
                 name, digest = re.fullmatch(r"Matches\(Base, '([^']+)', '([a-f0-9]{64})'\)", term).groups()
                 checks.append(installed.get(name.replace('\\', '/')) == digest)
@@ -27,6 +37,12 @@ def accepts(rule, installed):
 
 class BundleTest(unittest.TestCase):
     def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.notices = Path(temp.name) / NOTICES
+        self.documents = {name: name.encode() for name in DOCUMENTS}
+        self.zip = b.archive(self.documents)
+        self.notices.write_bytes(self.zip)
         self.old = {name: b.sha(('old ' + name).encode()) for name in b.FILES}
         self.new = {name: b.sha(('new ' + name).encode()) for name in b.FILES}
 
@@ -36,6 +52,13 @@ class BundleTest(unittest.TestCase):
         client = ['--edition', 'client']
         owner = ['--edition', 'owner']
         archive = ['--server-archive', 'server.tar.gz']
+        notices = ['--notices', 'notices.zip', '--notices-sha256', 'f' * 64]
+        for edition in [client, owner + archive]:
+            for missing in [[], notices[:2], notices[2:]]:
+                with self.subTest(edition=edition, options=missing), redirect_stderr(StringIO()):
+                    with self.assertRaises(SystemExit):
+                        b.arguments(base + edition + ['--fresh-only'] + missing)
+        base += notices
         modes = [['--fresh-only'], ['--previous', 'old', 'd' * 64]]
         for mode in modes:
             self.assertIsNone(b.arguments(base + mode + client).server_archive)
@@ -63,6 +86,27 @@ class BundleTest(unittest.TestCase):
                     length + digest.replace(b.sha(data), 'invalid')]:
             with self.subTest(source=bad), self.assertRaises(ValueError):
                 b.server_archive({source: bad.encode()}, path)
+
+    def test_reject_wrong_notices_even_with_matching_hash(self):
+        files = {src: src.encode() for src in b.ASSETS.values()}
+
+        def build(pin):
+            b.build_payload(files, b'exe', ['lib v1 | MIT'], 'client', None, None, self.notices, pin)
+
+        with self.assertRaises(ValueError):
+            build('0' * 64)
+        self.notices.unlink()
+        with self.subTest(missing=True), self.assertRaises(ValueError):
+            build(b.sha(self.zip))
+        unsafe = BytesIO(self.zip)
+        with ZipFile(unsafe, 'a') as z:
+            z.writestr('../bad', 'x')
+        for bad in [b'not a zip', b.archive(files), b.archive(dict(self.documents, LICENSE=b'')),
+                    b.archive(dict(self.documents, license=b'alias')), unsafe.getvalue(),
+                    *(b.archive({k: v for k, v in self.documents.items() if k != missing}) for missing in DOCUMENTS)]:
+            self.notices.write_bytes(bad)
+            with self.subTest(digest=b.sha(bad)), self.assertRaises(ValueError):
+                build(b.sha(bad))
 
     def test_exact_manifest(self):
         self.assertEqual(b.parse(b.manifest(self.old)), self.old)
@@ -129,11 +173,16 @@ class BundleTest(unittest.TestCase):
             f'const ARCHIVE_LEN: u64 = {len(blob)};\nconst ARCHIVE_SHA: &str = "{b.sha(blob)}";\n').encode()
         for old in [None, self.old]:
             common = (files, b'client exe', ['lib v1 | MIT'])
-            client, plain = b.build_payload(*common, 'client', None, old)
-            owner, full = b.build_payload(*common, 'owner', path, old)
-            self.assertEqual(len(b.FILES), 9)
+            notices = (self.notices, b.sha(self.zip))
+            client, plain = b.build_payload(*common, 'client', None, old, *notices)
+            owner, full = b.build_payload(*common, 'owner', path, old, *notices)
+            self.assertEqual(len(b.FILES), 10)
             self.assertEqual(tuple(client), b.FILES)
-            self.assertEqual(tuple(owner), b.FILES + (SERVER,))
+            self.assertEqual(tuple(owner), b.OWNER_FILES)
+            self.assertEqual(tuple(client)[9:], (NOTICES,))
+            self.assertEqual(tuple(owner)[9:], (SERVER, NOTICES))
+            self.assertEqual(client[NOTICES], self.zip)
+            self.assertEqual(client['Source.zip'], b.archive(files))
             self.assertEqual(owner[SERVER], blob)
             self.assertEqual([k for k in client if client[k] != owner[k]], ['NOTICE.txt'])
             for payload, releases in [(client, plain), (owner, full)]:
@@ -145,12 +194,38 @@ class BundleTest(unittest.TestCase):
                 stripped = {k: v for k, v in full[0].items() if k != SERVER}
                 self.assertFalse(accepts(b.rule(releases), stripped))
             with self.assertRaises(ValueError):
-                b.build_payload(*common, 'client', None, stripped)
+                b.build_payload(*common, 'client', None, stripped, *notices)
+
+    def test_beta30_to_31_notices_and_editions(self):
+        files = {'packaging/windows/Vorkiri.iss': b'@EDITION@ @VERSION@ @FILES@\nResult := @ACCEPT@'}
+        old = {k: v for k, v in self.old.items() if k != NOTICES}
+        old_owner = owner_pins(old, b.sha(b'owner30'), b.sha(b'archive'))
+        owner = owner_pins(self.new, b.sha(b'owner31'), b.sha(b'archive'))
+        for pins in (old, old_owner):
+            data = b.manifest(pins)
+            with self.assertRaises(ValueError):
+                b.parse(data, owner=SERVER in pins)
+            self.assertEqual(b.previous(data, b.sha(data), owner=SERVER in pins), pins)
+        for edition, releases, prior in [('client', [self.new, old], None),
+                                         ('owner', [owner, self.new, old], old_owner)]:
+            rule = b.render(files, '0.1.0.31', edition, releases, prior).split('Result := ')[1]
+            for pins in [old, old_owner, self.new, owner]:
+                with self.subTest(edition=edition, files=len(pins), owner=SERVER in pins):
+                    self.assertEqual(accepts(rule, pins), SERVER not in pins or edition == 'owner')
+                    if SERVER in pins:
+                        self.assertFalse(accepts(rule, {k: v for k, v in pins.items() if k != SERVER}))
+                    if NOTICES in pins:
+                        self.assertFalse(accepts(rule, {k: v for k, v in pins.items() if k != NOTICES}))
+                        self.assertFalse(accepts(rule, {**pins, NOTICES: pins['Source.zip']}))
+                    else:
+                        self.assertFalse(accepts(rule, {**pins, NOTICES: self.new[NOTICES]}))
+        with self.assertRaises(ValueError):
+            b.render(files, '0.1.0.31', 'owner', [owner, self.new, old], {**old_owner, NOTICES: self.new[NOTICES]})
 
     def test_previous_owner_upgrade_matrix(self):
         files = {'packaging/windows/Vorkiri.iss': b'@EDITION@ @VERSION@ @FILES@\nResult := @ACCEPT@'}
         archive = b.sha(b'unchanged archive')
-        owner = {**self.new, 'NOTICE.txt': b.sha(b'owner'), SERVER: archive}
+        owner = owner_pins(self.new, b.sha(b'owner'), archive)
         old_owner = {**self.old, 'NOTICE.txt': owner['NOTICE.txt'], SERVER: archive}
         releases = [owner, self.new, self.old]
         client = b.render(files, '0.1.0.28', 'client', releases[1:])
@@ -186,7 +261,7 @@ class BundleTest(unittest.TestCase):
 
     def test_setup_files_and_output_names_by_edition(self):
         files = {'packaging/windows/Vorkiri.iss': (b.HERE / 'Vorkiri.iss').read_bytes()}
-        owner = {**self.new, 'NOTICE.txt': b.sha(b'owner'), SERVER: b.sha(b'archive')}
+        owner = owner_pins(self.new, b.sha(b'owner'), b.sha(b'archive'))
         for label, releases in [('Client', [self.new, self.old]), ('Owner', [owner, self.new, self.old])]:
             script = b.render(files, '0.1.0.27', label.lower(), releases)
             self.assertIn(f'OutputBaseFilename=Vorkiri-{label}-0.1.0.27-x64-Setup\n', script)
