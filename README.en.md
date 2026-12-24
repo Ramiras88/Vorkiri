@@ -1,6 +1,6 @@
 # Vorkiri
 
-[![Beta 0.1.0.29](docs/preview/version.png)](CHANGELOG.md) ![Windows 11 x64](docs/preview/platform.png) [![AGPL-3.0-or-later](docs/preview/license.png)](LICENSE)
+[![Beta 0.1.0.30](docs/preview/version.png)](CHANGELOG.md) ![Windows 11 x64](docs/preview/platform.png) [![AGPL-3.0-or-later](docs/preview/license.png)](LICENSE)
 
 **Voice rooms and chat for friends on your own server.** Talk, share your screen and exchange files. One person sets up the server from Windows. Everyone else connects with an invitation.
 

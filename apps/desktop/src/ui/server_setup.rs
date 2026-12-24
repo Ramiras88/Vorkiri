@@ -254,12 +254,12 @@ impl Wizard {
 }
 
 const CSS: &str = r#"
-.vk-setup {display:flex;align-items:center;justify-content:center;padding:16px;}
-.vk-setup .box25 {display:flex;flex-direction:column;flex:0 1 1010px;max-height:100%;min-width:0;background:var(--bg-1);border:1px solid var(--border);border-radius:18px;overflow:hidden;}
+.vk-setup {display:flex;align-items:stretch;padding:16px;}
+.vk-setup .box25 {display:flex;flex-direction:column;flex:1 1 0;min-width:0;background:var(--bg-1);border:1px solid var(--border);border-radius:18px;overflow:hidden;}
 .vk-setup .line25 {display:flex;align-items:center;gap:12px;}
 .vk-setup .bar25 {padding:0 24px;flex:0 0 64px;border-bottom:1px solid var(--border);}
-.vk-setup .body25 {display:flex;flex:0 1 auto;min-height:0;}
-.vk-setup .rail25 {display:flex;flex-direction:column;flex:0 0 235px;gap:8px;padding:16px 14px;background:#0e2040;border-right:1px solid var(--border);}
+.vk-setup .body25 {display:flex;flex:1 1 0;min-height:0;}
+.vk-setup .rail25 {display:flex;flex-direction:column;flex:0 0 235px;overflow-y:auto;gap:8px;padding:16px 14px;background:#0e2040;border-right:1px solid var(--border);}
 .vk-setup .step25 {height:46px;flex-shrink:0;color:var(--text-3);padding:0 10px;border-radius:10px;font-size:0.88rem;font-weight:600;}
 .vk-setup .step25.chosen {color:var(--accent-text);background:var(--accent-soft);}
 .vk-setup .number25 {display:flex;align-items:center;justify-content:center;border:1px solid var(--border-strong);border-radius:16px;width:28px;height:28px;}
@@ -267,8 +267,9 @@ const CSS: &str = r#"
 .vk-setup .caption25 {color:var(--text-3);font-size:0.85rem;line-height:1.35;}
 .vk-setup .pane25 {display:flex;flex-direction:column;flex:1 1 0;min-width:0;padding:20px 26px;gap:12px;overflow-y:auto;}
 .vk-setup .pane25 > * {flex-shrink:0;}
-.vk-setup .home25 {align-self:center;max-width:620px;width:100%;flex:0 1 auto;padding:16px 32px;}
-.vk-setup .option25 {height:70px;justify-content:flex-start;background:var(--bg-3);gap:15px;}
+.vk-setup .home25 {padding:16px 32px;}
+.vk-setup .home25 .pane25 {padding:16px 22px;gap:16px;min-height:0;}
+.vk-setup .option25 {flex:1 0 auto;height:auto;min-height:70px;padding:12px 16px;justify-content:flex-start;background:var(--bg-3);gap:15px;}
 .vk-setup .option25:hover {background:var(--bg-active);}
 .vk-setup .stack25 {display:flex;flex-direction:column;gap:5px;text-align:left;min-width:0;}
 .vk-setup .label25 {font-size:0.83rem;color:var(--text-2);font-weight:600;}
@@ -287,6 +288,23 @@ const CSS: &str = r#"
 .vk-setup .action29 {align-self:flex-start;max-width:100%;font-size:0.9rem;}
 .vk-setup .foot25 .caption25 {min-width:0;overflow-wrap:anywhere;}
 .vk-setup .foot25 .button {flex-shrink:0;}
+@media (min-width:1050px) {
+    .vk-setup .home25 .pane25 {gap:20px;}
+    .vk-setup .option25 {padding:16px 28px;gap:22px;font-size:1.15rem;}
+    .vk-setup .option25 .caption25 {font-size:0.95rem;}
+    .vk-setup .paste27 {height:96px;}
+    .vk-setup .body25 .pane25 {gap:20px;padding:32px 38px;}
+}
+@media (max-width:600px) {
+    .vk-setup .home25 {padding:0;}
+    .vk-setup .home25 .pane25 {padding:12px;gap:10px;}
+    .vk-setup .bar25 {padding:0 14px;gap:8px;}
+    .vk-setup .option25 {padding:10px 12px;gap:10px;}
+    .vk-setup .paste27 {height:auto;min-height:72px;padding:10px;gap:6px;}
+    .vk-setup .paste-action {flex-shrink:0;}
+    .vk-setup .foot25 .button {padding:0 10px;}
+    .vk-setup .foot25 .caption25 {max-height:62px;overflow-y:auto;}
+}
 @media (max-width:850px) {
     .vk-setup .rail25 {display:none;}
     .vk-setup .pane25 {padding:16px;}
@@ -420,7 +438,7 @@ fn screen(mut wizard: Signal<Wizard>) -> Element {
             div{class:if page==Page::Home{"box25 home25"}else{"box25"},
                 div{class:"line25 bar25", Logo{size:35} span{class:"wordmark","Vorkiri"} span{class:"caption25","{title}"}}
                 if page==Page::Home {
-                    div{class:"pane25",style:"flex:0 1 auto;padding:16px 22px;gap:16px;",
+                    div{class:"pane25",
                         h1{class:"h25","Как начнём?"}
                         button{id:"existing-server",class:"button option25",onclick:move |_|if wizard.peek().page==Page::Home {wizard.write().page=Page::Select;},
                             Svg{icon:Icon::LogIn,size:23}
@@ -443,7 +461,7 @@ fn screen(mut wizard: Signal<Wizard>) -> Element {
                                     div{class:"number25","{i + 1}"} span{"{label}"}
                                 }
                             }
-                            div{class:"caption25",style:"margin-top:auto;padding:8px 8px 0;","{note}"}
+                            div{class:"caption25",style:"padding:8px 8px 0;","{note}"}
                         }
                         div{id:"setup-pane",class:"pane25",key:"{page_key}",
                             {match page {
@@ -1567,6 +1585,35 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn resize30_manual_drag_keeps_frame_and_controls_in_bounds() {
+        fn resize(doc: &mut DioxusDocument, size: (u32, u32)) {
+            let mut viewport = doc.inner.get_viewport();
+            viewport.window_size = size;
+            doc.inner.set_viewport(viewport);
+            refresh(doc);
+            let panel = doc.inner.get_node(doc.inner.query_selector(".box25").unwrap().unwrap()).unwrap();
+            let p = panel.absolute_position(0., 0.);
+            let s = panel.final_layout.size;
+            let edges = [p.x, p.y, size.0 as f32 - p.x - s.width, size.1 as f32 - p.y - s.height];
+            assert!(edges.into_iter().all(|e| (15.0..=17.0).contains(&e)), "{size:?}: {edges:?}");
+        }
+        let mut doc = open((652, 464));
+        for size in [(1233, 736), (1390, 623), (760, 540), (652, 464)] {
+            resize(&mut doc, size);
+            let (x, y) = pos(&doc, "#join-invite");
+            assert!((x * 2. - size.0 as f32).abs() <= 2. && y > size.1 as f32 * 0.7);
+            click(&mut doc, "#join-invite");
+            for size in [(1390, 623), (440, 340), (850, 560), (851, 560), (1920, 1080), size] {
+                resize(&mut doc, size);
+                let (x, y) = pos(&doc, "#setup-next");
+                assert!(x > size.0 as f32 - 130. && y > size.1 as f32 - 65., "{size:?}: next at {x},{y}");
+                pos(&doc, "#setup-back");
+            }
+            click(&mut doc, "#setup-back");
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn compact29_whole_window_follows_each_route() {
         fn check(doc: &mut DioxusDocument, label: &str) -> (u32, u32) {
             let (w, h) = fit_entry(doc);
@@ -1620,6 +1667,7 @@ mod tests {
         }
         for size in [(1280, 800), (900, 560), (760, 540), (1600, 1000)] {
             let mut doc = open(size);
+            fit_entry(&mut doc);
             let (top, bottom) = bounds(&doc, ".box25");
             let gap = bottom - bounds(&doc, "#join-invite").1;
             println!("{size:?} home h={} bottom-gap={gap}", bottom - top);
@@ -1630,6 +1678,7 @@ mod tests {
                 ("#create-server", "#sudo-key"),
             ] {
                 click(&mut doc, route);
+                let size = fit_entry(&mut doc);
                 let (top, bottom) = bounds(&doc, ".box25");
                 let (foot, end) = bounds(&doc, ".foot25");
                 let gap = foot - bounds(&doc, last).1;
@@ -1647,16 +1696,17 @@ mod tests {
                 assert!(bounds(&doc, "#setup-next").0 >= foot);
                 if route == "#join-invite" {
                     click(&mut doc, "#toggle-local");
+                    fit_entry(&mut doc);
                     assert!(bounds(&doc, "#profile-pin").1 <= bounds(&doc, ".foot25").0);
                     click(&mut doc, "#toggle-local");
+                    fit_entry(&mut doc);
                     assert_eq!(bounds(&doc, ".box25"), (top, bottom));
                 }
                 if route == "#create-server" {
                     click(&mut doc, "#sudo-key");
+                    let size = fit_entry(&mut doc);
                     assert!(bounds(&doc, ".foot25").1 <= size.1 as f32);
-                    if size.1 >= 800 {
-                        assert!(bounds(&doc, "#sudo-name").1 <= bounds(&doc, ".foot25").0);
-                    }
+                    assert!(bounds(&doc, "#sudo-name").1 <= bounds(&doc, ".foot25").0);
                 }
                 click(&mut doc, "#setup-back");
             }

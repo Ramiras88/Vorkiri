@@ -6,25 +6,26 @@ pub fn launch_sizes(first_run: bool) -> (Size, Size) {
     if first_run { ((652, 464), (440, 340)) } else { ((1280, 800), (900, 560)) }
 }
 
-/// CSS pixels. A short previous page may have constrained the new one:
-/// include its scrollable remainder, not just the visible part of the panel.
+/// The frame fills the client area, so its height is not a sizing hint.
+/// Measure the natural end of each column, even below a scroll boundary.
 pub fn entry_size(doc: &blitz_dom::BaseDocument) -> Option<Size> {
     let find = |selector| doc.get_node(doc.query_selector(selector).ok()??);
+    if find(".home25").is_some() {
+        return Some(launch_sizes(true).0);
+    }
     if let Some(frame) = find(".box25") {
-        let home = find(".home25").is_some();
         let pane = find(".pane25")?;
-        let mut extra = pane.final_layout.scroll_height().max(0.0);
+        let mut content = 0.0_f32;
         for part in [Some(pane), find(".rail25")].into_iter().flatten() {
             let layout = &part.final_layout;
             if let Some(last) = part.children.iter().rev().filter_map(|&id| doc.get_node(id)).find(|n| n.is_element()) {
                 let bottom = last.final_layout.location.y + last.final_layout.size.height + layout.padding.bottom;
-                // The rail's last note has an automatic top margin and no scrollbar.
-                extra = extra.max(bottom - layout.size.height);
+                content = content.max(bottom);
             }
         }
-        let height = (frame.final_layout.size.height + extra).ceil() as u32 + 32;
-        // Round up to avoid one-pixel resize loops at fractional display scales.
-        return Some((if home { 652 } else { 1042 }, height.next_multiple_of(16).clamp(352, 768)));
+        let chrome = frame.final_layout.size.height - pane.final_layout.size.height;
+        let height = (chrome + content).ceil() as u32 + 32;
+        return Some((1042, height.next_multiple_of(16).clamp(352, 768)));
     }
     if find(".net-before").is_some() {
         return Some((900, 600));
@@ -48,9 +49,6 @@ pub fn fit_first_run(window: &winit::window::Window, doc: &blitz_dom::BaseDocume
         return;
     }
     let Some(target) = entry_size(doc) else { return };
-    if LAST.get() == Some(target) {
-        return;
-    }
     if target == chat {
         window.set_min_inner_size(Some(LogicalSize::<u32>::from(minimum)));
     }
@@ -60,13 +58,36 @@ pub fn fit_first_run(window: &winit::window::Window, doc: &blitz_dom::BaseDocume
         }
         return;
     }
+    // A drag or Windows snap takes precedence over auto-fit for the rest of
+    // this wizard. Compare with the actual client area after work-area clamping.
+    let wizard = doc.query_selector(".box25").ok().flatten().is_some();
+    thread_local! {
+        static APPLIED: Cell<Option<Size>> = const { Cell::new(None) };
+        static MANUAL: Cell<bool> = const { Cell::new(false) };
+    }
+    let scale = window.scale_factor();
+    let current = || window.inner_size().to_logical::<u32>(scale).into();
+    if wizard {
+        if MANUAL.get() || APPLIED.get().is_some_and(|size| size != current()) {
+            MANUAL.set(true);
+            return;
+        }
+    } else {
+        MANUAL.set(false);
+        APPLIED.set(None);
+    }
+    if LAST.get() == Some(target) {
+        return;
+    }
     LAST.set(Some(target));
-    let size = LogicalSize::<u32>::from(target).to_physical::<u32>(window.scale_factor());
+    let size = LogicalSize::<u32>::from(target).to_physical::<u32>(scale);
     #[cfg(windows)]
     if imp::fit_to_work_area(window, size) {
+        APPLIED.set(wizard.then(current));
         return;
     }
     let _ = window.request_inner_size(size);
+    APPLIED.set(wizard.then_some(target));
 }
 
 /// The Sivryn mark for the title bar and taskbar (64×64 RGBA).

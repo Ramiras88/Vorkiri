@@ -1,6 +1,6 @@
 # Vorkiri
 
-[![Beta 0.1.0.29](docs/preview/version.png)](CHANGELOG.md) ![Windows 11 x64](docs/preview/platform.png) [![AGPL-3.0-or-later](docs/preview/license.png)](LICENSE)
+[![Beta 0.1.0.30](docs/preview/version.png)](CHANGELOG.md) ![Windows 11 x64](docs/preview/platform.png) [![AGPL-3.0-or-later](docs/preview/license.png)](LICENSE)
 
 **Голосовые комнаты и чат для друзей на вашем сервере.** Созванивайтесь, показывайте экран и обменивайтесь файлами. Один человек настраивает сервер из Windows, остальные входят по приглашению.
 
